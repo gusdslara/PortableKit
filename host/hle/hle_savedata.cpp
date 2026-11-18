@@ -261,7 +261,7 @@ std::uint32_t do_load(psprecomp::GuestMemory &memory, std::uint32_t params, cons
     const auto stick = stick_for(files);
     const auto loaded = savedata::load_save(stick, files);
     if (loaded.status == savedata::LoadStatus::NoData &&
-        savedata::simulated_save(files.game_name + files.save_name)) {
+        std::ranges::count(savedata::simulated_saves(), files.game_name + files.save_name) != 0) {
         memory.store32(params + param::kDataSize, 0u);
         std::cerr << "[savedata] " << files.game_name << files.save_name << " simulated as present\n";
         return result::kOk;
@@ -386,9 +386,7 @@ std::optional<std::string> pick_from_list(psprecomp::GuestMemory &memory, std::u
     const auto names = save_name_list(memory, memory.load32(params + param::kSaveNameList));
     for (const auto &name : names) {
         const auto files = files_for(memory, params, name);
-        if (!must_exist || savedata::save_exists(stick_for(files), files) ||
-            savedata::simulated_save(files.game_name + name))
-            return name;
+        if (!must_exist || savedata::save_exists(stick_for(files), files)) return name;
     }
     if (!must_exist) return save_name_at(memory, params + param::kSaveName);
     return std::nullopt;

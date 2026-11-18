@@ -440,10 +440,9 @@ void test_export_encrypts_plain_save() {
 
 void test_simulated_saves() {
     set_simulated_saves({"ULUS10006", "ULUS10202201"});
-    check(simulated_save("ULUS10006") && simulated_save("ULUS10202201"), "listed folders are simulated");
-    check(!simulated_save("ULUS10202") && !simulated_save("ULUS10077"), "other folders are not");
+    check(simulated_saves() == std::vector<std::string>{"ULUS10006", "ULUS10202201"}, "listed folders are kept");
     set_simulated_saves({});
-    check(!simulated_save("ULUS10006"), "an empty list simulates nothing");
+    check(simulated_saves().empty(), "an empty list simulates nothing");
 }
 
 int main(int argc, char **argv) {

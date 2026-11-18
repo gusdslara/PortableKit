@@ -185,9 +185,9 @@ void set_simulated_saves(std::vector<std::string> folders) {
     session().simulated = std::move(folders);
 }
 
-bool simulated_save(std::string_view folder) {
+std::vector<std::string> simulated_saves() {
     std::lock_guard lock(session().mutex);
-    return std::ranges::find(session().simulated, folder) != session().simulated.end();
+    return session().simulated;
 }
 
 FolderSummary summarize_folder(const fs::path &folder) {

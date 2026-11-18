@@ -8,6 +8,7 @@
 #include "kernel/fast_loading.hpp"
 #include "kernel/load_trace.hpp"
 #include "kernel/iso_image.hpp"
+#include "save_data/save_transfer.hpp"
 
 #include "psprecomp/common.hpp"
 #include "portablekit/hle_extension.hpp"
@@ -904,6 +905,10 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, con
                 file.entries.push_back({install::path_to_utf8(entry.path().filename()), directory,
                                         directory ? 0u : entry.file_size(size_ec), 0u});
             }
+            if (split.path == "PSP/SAVEDATA")
+                for (const std::string &name : savedata::simulated_saves())
+                    if (std::ranges::none_of(file.entries, [&](const auto &e) { return e.name == name; }))
+                        file.entries.push_back({name, true, 0u, 0u});
         }
         const std::uint32_t fd = io().next_fd++;
         io().files.emplace(fd, std::move(file));
