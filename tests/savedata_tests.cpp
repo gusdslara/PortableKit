@@ -438,6 +438,14 @@ void test_export_encrypts_plain_save() {
     std::filesystem::remove_all(target);
 }
 
+void test_simulated_saves() {
+    set_simulated_saves({"ULUS10006", "ULUS10202201"});
+    check(simulated_save("ULUS10006") && simulated_save("ULUS10202201"), "listed folders are simulated");
+    check(!simulated_save("ULUS10202") && !simulated_save("ULUS10077"), "other folders are not");
+    set_simulated_saves({});
+    check(!simulated_save("ULUS10006"), "an empty list simulates nothing");
+}
+
 int main(int argc, char **argv) {
     if (argc >= 5 && std::string(argv[1]) == "--check")
         return check_save(argv[2], argv[3], argv[4], argc >= 6 ? argv[5] : nullptr);
@@ -448,6 +456,7 @@ int main(int argc, char **argv) {
     test_store();
     test_transfer();
     test_export_encrypts_plain_save();
+    test_simulated_saves();
     std::printf("%d failure(s)\n", failures);
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

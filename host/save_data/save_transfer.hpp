@@ -36,6 +36,13 @@ void remember_game_key(const std::string &game_name, const Block &key);
 void set_memory_stick(const std::filesystem::path &memory_stick);
 [[nodiscard]] std::filesystem::path memory_stick();
 
+// Saves of other games the player says they have, by folder name (game name
+// and save name, "ULUS10006" or "ULUS10202201"). A load of such a folder that
+// finds nothing on the memory stick succeeds with no data, as though the save
+// were there: games that reward another game's save only ask whether it loads.
+void set_simulated_saves(std::vector<std::string> folders);
+[[nodiscard]] bool simulated_save(std::string_view folder);
+
 // What a folder holds, for showing an imported save beside the one it replaces.
 struct FolderSummary {
     bool exists{};

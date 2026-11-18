@@ -51,6 +51,7 @@ struct Session {
     std::mutex mutex;
     std::optional<Block> key;
     fs::path memory_stick;
+    std::vector<std::string> simulated;
 };
 
 Session &session() {
@@ -177,6 +178,16 @@ void set_memory_stick(const fs::path &memory_stick) {
 fs::path memory_stick() {
     std::lock_guard lock(session().mutex);
     return session().memory_stick;
+}
+
+void set_simulated_saves(std::vector<std::string> folders) {
+    std::lock_guard lock(session().mutex);
+    session().simulated = std::move(folders);
+}
+
+bool simulated_save(std::string_view folder) {
+    std::lock_guard lock(session().mutex);
+    return std::ranges::find(session().simulated, folder) != session().simulated.end();
 }
 
 FolderSummary summarize_folder(const fs::path &folder) {
