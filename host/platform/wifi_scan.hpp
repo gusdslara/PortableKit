@@ -25,4 +25,8 @@ struct AccessPoint {
 // Strongest first.
 [[nodiscard]] std::vector<AccessPoint> scan_wifi();
 
+// Access points a program adds to every scan, ahead of the real ones (asked
+// once per scan, so it can change them from scan to scan); null adds none.
+inline std::vector<AccessPoint> (*scan_extras)() = nullptr;
+
 } // namespace portablekit::platform

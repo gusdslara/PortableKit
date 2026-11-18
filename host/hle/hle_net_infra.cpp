@@ -383,6 +383,10 @@ void finish_ap_scan() {
     ApScan &scan = ap_scan();
     if (!scan.pending.valid() || scan.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     scan.found = scan.pending.get();
+    if (platform::scan_extras) {
+        auto extras = platform::scan_extras();
+        scan.found.insert(scan.found.begin(), extras.begin(), extras.end());
+    }
     trace("access point scan found " + std::to_string(scan.found.size()));
     apctl_move(kApctlDisconnected, kApctlEventScanComplete);
 }
