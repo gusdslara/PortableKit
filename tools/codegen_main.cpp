@@ -26,6 +26,37 @@
 #include <vector>
 
 namespace {
+// Template mode (--templates): one function's code written once for every
+// place it is loaded. Its own addresses are written as K[0] (the address the
+// function starts at in this instance) plus an offset, and the address part
+// of each relocated word as K[n], from the instance's table. Code that
+// differs only in where it and what it refers to sit compiles once.
+struct TemplateMode {
+    bool on = false;
+    std::uint32_t base = 0u;
+    std::map<std::uint32_t, std::uint32_t> sites;  // relocated pc -> n in K
+};
+TemplateMode g_template;
+// What stands for the immediate of the instruction being emitted (K[n]),
+// when it is a relocated one.
+std::string g_imm_override;
+
+std::string address_literal(std::uint32_t address) {
+    if (!g_template.on) return psprecomp::hex32(address) + "u";
+    return "(K[0] + " + psprecomp::hex32(address - g_template.base) + "u)";
+}
+std::string label_name(std::uint32_t address) {
+    return "L_" + psprecomp::hex32(g_template.on ? address - g_template.base : address).substr(2);
+}
+// A fixed jump's destination: K[n] when the jump word is relocated.
+std::string g_jump_target;
+std::string target_literal(std::uint32_t address) {
+    return g_jump_target.empty() ? address_literal(address) : g_jump_target;
+}
+// A function template mode cannot write (a relocated immediate in an
+// instruction kind that does not take K[n]); it is emitted as plain code.
+struct TemplateRefused {};
+
 struct Function {
     std::string name;
     std::uint32_t address{};
@@ -87,8 +118,10 @@ std::string reg(std::uint32_t index) {
 }
 
 std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t pc) {
-    const auto imm = static_cast<std::int32_t>(d.immediate);
+    const auto imm_value = static_cast<std::int32_t>(d.immediate);
     const auto uimm = static_cast<std::uint16_t>(d.immediate);
+    // A relocated immediate is K[n]; the kinds below that print `imm` take it.
+    const std::string imm = g_imm_override.empty() ? std::to_string(imm_value) : g_imm_override;
     std::ostringstream out;
     switch (d.kind) {
     case psprecomp::OpcodeKind::Nop: out << "    // nop\n"; break;
@@ -99,7 +132,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         // An instruction cache invalidate follows patched code (see
         // psprecomp::is_icache_op); the data cache ones are no-ops.
         if (psprecomp::is_icache_op(d.word))
-            out << "    rt.execute_extra_instruction(ctx, " << psprecomp::hex32(pc) << "u, "
+            out << "    rt.execute_extra_instruction(ctx, " << address_literal(pc) << ", "
                 << psprecomp::hex32(d.word) << "u);\n";
         else
             out << psprecomp::codegen::memory_ordering_statement(d.kind);
@@ -108,20 +141,20 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
     case psprecomp::OpcodeKind::Slti: out << "    ctx.set_gpr(" << d.rt << ", static_cast<std::int32_t>(" << reg(d.rs) << ") < " << imm << " ? 1u : 0u);\n"; break;
     case psprecomp::OpcodeKind::Sltiu: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " < static_cast<std::uint32_t>(" << imm << ") ? 1u : 0u);\n"; break;
     case psprecomp::OpcodeKind::Andi: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " & " << uimm << "u);\n"; break;
-    case psprecomp::OpcodeKind::Ori: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " | " << uimm << "u);\n"; break;
+    case psprecomp::OpcodeKind::Ori: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " | " << (g_imm_override.empty() ? std::to_string(uimm) + "u" : g_imm_override) << ");\n"; break;
     case psprecomp::OpcodeKind::Xori: out << "    ctx.set_gpr(" << d.rt << ", " << reg(d.rs) << " ^ " << uimm << "u);\n"; break;
-    case psprecomp::OpcodeKind::Lui: out << "    ctx.set_gpr(" << d.rt << ", " << uimm << "u << 16u);\n"; break;
+    case psprecomp::OpcodeKind::Lui: out << "    ctx.set_gpr(" << d.rt << ", " << (g_imm_override.empty() ? std::to_string(uimm) + "u << 16u" : g_imm_override) << ");\n"; break;
     case psprecomp::OpcodeKind::Add:
         out << "    { const bool signed_ok = ctx.execute_signed_add(" << d.rd << "u, " << d.rs << "u, " << d.rt
             << "u);\n"
-            << "      if (!signed_ok) { rt.arithmetic_overflow(" << psprecomp::hex32(pc) << "u, "
+            << "      if (!signed_ok) { rt.arithmetic_overflow(" << address_literal(pc) << ", "
             << psprecomp::hex32(d.word) << "u); return; } }\n";
         break;
     case psprecomp::OpcodeKind::Addu: out << "    ctx.set_gpr(" << d.rd << ", " << reg(d.rs) << " + " << reg(d.rt) << ");\n"; break;
     case psprecomp::OpcodeKind::Sub:
         out << "    { const bool signed_ok = ctx.execute_signed_sub(" << d.rd << "u, " << d.rs << "u, " << d.rt
             << "u);\n"
-            << "      if (!signed_ok) { rt.arithmetic_overflow(" << psprecomp::hex32(pc) << "u, "
+            << "      if (!signed_ok) { rt.arithmetic_overflow(" << address_literal(pc) << ", "
             << psprecomp::hex32(d.word) << "u); return; } }\n";
         break;
     case psprecomp::OpcodeKind::Subu: out << "    ctx.set_gpr(" << d.rd << ", " << reg(d.rs) << " - " << reg(d.rt) << ");\n"; break;
@@ -267,11 +300,11 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         break;
     case psprecomp::OpcodeKind::Cfc1:
         if (d.rd == 31u) out << "    ctx.set_gpr(" << d.rt << ", ctx.fcr31);\n";
-        else out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word) << "u, \"unsupported CFC1 control register\"); return;\n";
+        else out << "    rt.unsupported(" << address_literal(pc) << ", " << psprecomp::hex32(d.word) << "u, \"unsupported CFC1 control register\"); return;\n";
         break;
     case psprecomp::OpcodeKind::Ctc1:
         if (d.rd == 31u) out << "    ctx.fcr31 = " << reg(d.rt) << " & 0x0181FFFFu;\n";
-        else out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word) << "u, \"unsupported CTC1 control register\"); return;\n";
+        else out << "    rt.unsupported(" << address_literal(pc) << ", " << psprecomp::hex32(d.word) << "u, \"unsupported CTC1 control register\"); return;\n";
         break;
     case psprecomp::OpcodeKind::AddS:
         out << "    ctx.fpr[" << d.sa << "] = ctx.fpr[" << d.rd << "] + ctx.fpr[" << d.rt << "];\n";
@@ -632,7 +665,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         const std::uint32_t destination = d.word & 0x7Fu;
         const std::uint32_t source = (d.word >> 8u) & 0x7Fu;
         if (length != 2u && length != 4u) {
-            out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word)
+            out << "    rt.unsupported(" << address_literal(pc) << ", " << psprecomp::hex32(d.word)
                 << "u, \"vbfy1 with single/triple source\"); return;\n";
             break;
         }
@@ -653,7 +686,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         const std::uint32_t destination = d.word & 0x7Fu;
         const std::uint32_t source = (d.word >> 8u) & 0x7Fu;
         if (length > 2u) {
-            out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word)
+            out << "    rt.unsupported(" << address_literal(pc) << ", " << psprecomp::hex32(d.word)
                 << "u, \"vsocp with triple/quad source\"); return;\n";
             break;
         }
@@ -668,7 +701,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         break;
     }
     case psprecomp::OpcodeKind::Break:
-        out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word)
+        out << "    rt.unsupported(" << address_literal(pc) << ", " << psprecomp::hex32(d.word)
             << "u, \"guest break trap\"); return;\n";
         break;
     case psprecomp::OpcodeKind::VfpuHorizontal: {
@@ -723,7 +756,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
     case psprecomp::OpcodeKind::Extra:
         // UNVERIFIED: not yet exercised by a real game (docs/INSTRUCTION_COVERAGE.md).
         // The interpreter runs the same function, so the two agree.
-        out << "    rt.execute_extra_instruction(ctx, " << psprecomp::hex32(pc) << "u, "
+        out << "    rt.execute_extra_instruction(ctx, " << address_literal(pc) << ", "
             << psprecomp::hex32(d.word) << "u);\n";
         break;
     case psprecomp::OpcodeKind::Vcrs: {
@@ -891,7 +924,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         break;
     }
     default:
-        out << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, " << psprecomp::hex32(d.word)
+        out << "    rt.unsupported(" << address_literal(pc) << ", " << psprecomp::hex32(d.word)
             << "u, \"" << cpp_escape(d.mnemonic) << " not lowered yet\"); return;\n";
         break;
     }
@@ -996,12 +1029,12 @@ void emit_target(std::ostringstream &body, std::uint32_t target,
     // and the stub's words on disc are only a placeholder (jr ra) that the
     // loader replaces, so jumping to the label would skip the import.
     if (import_stubs != nullptr && import_stubs->contains(target)) {
-        body << indent << "ctx.pc = " << psprecomp::hex32(target) << "u; return;\n";
+        body << indent << "ctx.pc = " << target_literal(target) << "; return;\n";
         return;
     }
 
     if (labels.contains(target)) {
-        body << indent << "goto L_" << psprecomp::hex32(target).substr(2) << ";\n";
+        body << indent << "goto " << label_name(target) << ";\n";
         return;
     }
 
@@ -1021,11 +1054,39 @@ void emit_target(std::ostringstream &body, std::uint32_t target,
         body << indent << "(void)" << direct_unit_chain_expression(unit, target, direct_entry_ids)
              << "; return;\n";
     } else {
-        body << indent << "ctx.pc = " << psprecomp::hex32(target)
-             << "u; (void)rt.invoke_chained_call(ctx, &aot_mem); return;\n";
+        body << indent << "ctx.pc = " << target_literal(target)
+             << "; (void)rt.invoke_chained_call(ctx, &aot_mem); return;\n";
     }
 }
 
+
+// emit_regular, with a relocated immediate written as K[n] in template mode.
+std::string emit_instruction(const psprecomp::DecodedInstruction &d, std::uint32_t pc) {
+    const auto site = g_template.on ? g_template.sites.find(pc) : g_template.sites.end();
+    if (site == g_template.sites.end()) return emit_regular(d, pc);
+    using K = psprecomp::OpcodeKind;
+    switch (d.kind) {
+    case K::Lui: case K::Ori: case K::Addiu: case K::Lw: case K::Lwl: case K::Lwr: case K::Sw: case K::Swl:
+    case K::Swr: case K::Lh: case K::Lhu: case K::Sh: case K::Lb: case K::Lbu: case K::Sb: case K::Lwc1:
+    case K::Swc1:
+        break;
+    default:
+        throw TemplateRefused{};
+    }
+    g_imm_override = "K[" + std::to_string(site->second) + "]";
+    std::string text = emit_regular(d, pc);
+    g_imm_override.clear();
+    return text;
+}
+
+// What K[n] holds for a relocated word: the value its immediate stands for.
+std::uint32_t relocated_value(const psprecomp::DecodedInstruction &d, std::uint32_t pc) {
+    using K = psprecomp::OpcodeKind;
+    if (d.kind == K::J || d.kind == K::Jal) return ((pc + 4u) & 0xF0000000u) | (d.target << 2u);
+    if (d.kind == K::Lui) return static_cast<std::uint32_t>(static_cast<std::uint16_t>(d.immediate)) << 16u;
+    if (d.kind == K::Ori) return static_cast<std::uint16_t>(d.immediate);
+    return static_cast<std::uint32_t>(static_cast<std::int32_t>(d.immediate));
+}
 
 struct GeneratedFunctionInput {
     std::string name;
@@ -1085,7 +1146,8 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
             body << "\n};\n";
         }
 
-        body << "void " << cpp_name << "_entry(CorpusRuntime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, AotFastView &aot_mem) {\n"
+        body << "void " << cpp_name << "_entry(CorpusRuntime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, AotFastView &aot_mem"
+             << (g_template.on ? ", const std::uint32_t *K" : "") << ") {\n"
              << "    std::uint32_t jump_target = 0u;\n"
              << "    std::uint32_t local_transfers = 0u;\n"
              << "    std::uint32_t local_pc = ctx.pc;\n"
@@ -1093,7 +1155,7 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
              << "LOCAL_DISPATCH:\n"
              << "    {\n"
              << "    if (entry_id == 0u) {\n"
-             << "        const std::uint32_t entry_delta = local_pc - " << psprecomp::hex32(dense_base) << "u;\n"
+             << "        const std::uint32_t entry_delta = local_pc - " << address_literal(dense_base) << ";\n"
              << "        entry_id = (entry_delta < " << dense_span
              << "u && (entry_delta & 3u) == 0u) ? "
              << (contiguous_entries ? "(entry_delta >> 2u) + 1u" : table_name + "[entry_delta >> 2u]")
@@ -1101,8 +1163,7 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
              << "    }\n"
              << "    switch (entry_id) {\n";
         for (const auto label : function.entry_labels) {
-            body << "    case " << id_by_label[label] << "u: goto L_"
-                 << psprecomp::hex32(label).substr(2) << ";\n";
+            body << "    case " << id_by_label[label] << "u: goto " << label_name(label) << ";\n";
         }
         body << "    default:\n"
              << "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n"
@@ -1118,15 +1179,15 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
              << "    }\n"
              << "    }\n";
     } else {
-        body << "void " << cpp_name << "_entry(CorpusRuntime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, AotFastView &aot_mem) {\n"
+        body << "void " << cpp_name << "_entry(CorpusRuntime &rt, AllegrexContext &ctx, std::uint16_t direct_entry_id, AotFastView &aot_mem"
+             << (g_template.on ? ", const std::uint32_t *K" : "") << ") {\n"
              << "    (void)direct_entry_id;\n"
              << "    std::uint32_t jump_target = 0u;\n"
              << "    std::uint32_t local_transfers = 0u;\n"
              << "LOCAL_DISPATCH:\n"
              << "    switch (ctx.pc) {\n";
         for (const auto label : function.entry_labels) {
-            body << "    case " << psprecomp::hex32(label) << "u: goto L_"
-                 << psprecomp::hex32(label).substr(2) << ";\n";
+            body << "    case " << psprecomp::hex32(label) << "u: goto " << label_name(label) << ";\n";
         }
         body << "    default:\n"
              << "        if (local_transfers == 0u) rt.unsupported(ctx.pc, 0u, \"invalid internal function entry\");\n"
@@ -1143,19 +1204,20 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
     }
 
     for (const auto block_start : function.entry_labels) {
-        body << "L_" << psprecomp::hex32(block_start).substr(2) << ":\n";
+        body << label_name(block_start) << ":\n";
         std::uint32_t pc = block_start;
         while (function.instructions.contains(pc)) {
             if (pc != block_start && function.entry_labels.contains(pc)) {
-                body << "    goto L_" << psprecomp::hex32(pc).substr(2) << ";\n";
+                body << "    goto " << label_name(pc) << ";\n";
                 break;
             }
 
             const auto decoded = psprecomp::decode_allegrex(memory.load32(pc));
+            g_jump_target.clear();
             if (decoded.has_delay_slot()) {
                 const auto slot = psprecomp::decode_allegrex(memory.load32(pc + 4u));
                 if (slot.is_control_flow()) {
-                    body << "    rt.unsupported(" << psprecomp::hex32(pc + 4u) << "u, "
+                    body << "    rt.unsupported(" << address_literal(pc + 4u) << ", "
                          << psprecomp::hex32(slot.word)
                          << "u, \"control flow in delay slot\"); return;\n";
                     break;
@@ -1168,17 +1230,17 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                     const bool likely_branch = is_likely_branch(decoded.kind);
                     const std::string condition = branch_condition(decoded);
                     if (is_link_branch(decoded.kind)) {
-                        body << "    ctx.set_gpr(31, " << psprecomp::hex32(pc + 8u) << "u);\n";
+                        body << "    ctx.set_gpr(31, " << address_literal(pc + 8u) << ");\n";
                     }
                     if (likely_branch) {
                         body << "    if (" << condition << ") {\n"
-                             << emit_regular(slot, pc + 4u);
+                             << emit_instruction(slot, pc + 4u);
                         emit_target(body, target, function.entry_labels, "        ", function.executable_base, function.unit_span_bytes, function.direct_entry_ids, function.import_stubs, function.unit_indices);
                         body << "    }\n";
                         emit_target(body, fallthrough, function.entry_labels, "    ", function.executable_base, function.unit_span_bytes, function.direct_entry_ids, function.import_stubs, function.unit_indices);
                     } else {
                         body << "    { const bool branch_taken = " << condition << ";\n"
-                             << emit_regular(slot, pc + 4u)
+                             << emit_instruction(slot, pc + 4u)
                              << "      if (branch_taken) {\n";
                         emit_target(body, target, function.entry_labels, "          ", function.executable_base, function.unit_span_bytes, function.direct_entry_ids, function.import_stubs, function.unit_indices);
                         body << "      }\n";
@@ -1188,10 +1250,12 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                 } else if (decoded.kind == psprecomp::OpcodeKind::J ||
                            decoded.kind == psprecomp::OpcodeKind::Jal) {
                     const std::uint32_t target = ((pc + 4u) & 0xF0000000u) | (decoded.target << 2u);
+                    const auto relocated = g_template.on ? g_template.sites.find(pc) : g_template.sites.end();
+                    g_jump_target = relocated != g_template.sites.end() ? "K[" + std::to_string(relocated->second) + "]" : "";
                     if (decoded.kind == psprecomp::OpcodeKind::Jal) {
-                        body << "    ctx.set_gpr(31, " << psprecomp::hex32(pc + 8u) << "u);\n";
+                        body << "    ctx.set_gpr(31, " << address_literal(pc + 8u) << ");\n";
                     }
-                    body << emit_regular(slot, pc + 4u);
+                    body << emit_instruction(slot, pc + 4u);
                     if (decoded.kind == psprecomp::OpcodeKind::J) {
                         emit_target(body, target, function.entry_labels, "    ", function.executable_base, function.unit_span_bytes, function.direct_entry_ids, function.import_stubs, function.unit_indices);
                     } else if (function.entry_labels.contains(target) &&
@@ -1200,7 +1264,7 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                         // label. Going through ctx.pc + LOCAL_DISPATCH needlessly
                         // re-decodes a dense entry id and burns the local-transfer
                         // counter. The delay slot and $ra write have already run.
-                        body << "    goto L_" << psprecomp::hex32(target).substr(2) << ";\n";
+                        body << "    goto " << label_name(target) << ";\n";
                     } else {
                         // Cross-unit call. PSP import stubs are deliberate outer-
                         // dispatcher boundaries; do not pay a guaranteed-failing
@@ -1209,7 +1273,7 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                         const bool target_is_import = function.import_stubs != nullptr &&
                             function.import_stubs->contains(target);
                         if (target_is_import) {
-                            body << "    ctx.pc = " << psprecomp::hex32(target) << "u;\n"
+                            body << "    ctx.pc = " << address_literal(target) << ";\n"
                                  << "    return;\n";
                             break;
                         }
@@ -1222,15 +1286,15 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                         const std::uint32_t target_unit = direct_unit
                             ? (target - function.executable_base) / function.unit_span_bytes : 0u;
                         if (!direct_unit)
-                            body << "    ctx.pc = " << psprecomp::hex32(target) << "u;\n";
+                            body << "    ctx.pc = " << target_literal(target) << ";\n";
                         if (function.entry_labels.contains(return_pc)) {
                             body << "    if (";
                             if (direct_unit)
                                 body << direct_unit_chain_expression(target_unit, target, function.direct_entry_ids);
                             else
                                 body << "rt.invoke_chained_call(ctx, &aot_mem)";
-                            body << " && ctx.pc == " << psprecomp::hex32(return_pc)
-                                 << "u) goto L_" << psprecomp::hex32(return_pc).substr(2) << ";\n";
+                            body << " && ctx.pc == " << address_literal(return_pc)
+                                 << ") goto " << label_name(return_pc) << ";\n";
                         } else {
                             if (direct_unit)
                                 body << "    (void)" << direct_unit_chain_expression(target_unit, target, function.direct_entry_ids) << ";\n";
@@ -1243,9 +1307,9 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                     const std::uint32_t link = decoded.rd == 0u ? 31u : decoded.rd;
                     body << "    jump_target = " << reg(decoded.rs) << ";\n";
                     if (decoded.kind == psprecomp::OpcodeKind::Jalr) {
-                        body << "    ctx.set_gpr(" << link << ", " << psprecomp::hex32(pc + 8u) << "u);\n";
+                        body << "    ctx.set_gpr(" << link << ", " << address_literal(pc + 8u) << ");\n";
                     }
-                    body << emit_regular(slot, pc + 4u);
+                    body << emit_instruction(slot, pc + 4u);
                     if (decoded.kind == psprecomp::OpcodeKind::Jalr) {
                         // Indirect call: same bounded chaining as a direct one.
                         // The runtime rejects import wrappers, so a JALR into
@@ -1254,8 +1318,7 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
                         body << "    ctx.pc = jump_target;\n";
                         if (function.entry_labels.contains(return_pc)) {
                             body << "    if (rt.invoke_chained_call(ctx, &aot_mem) && ctx.pc == "
-                                 << psprecomp::hex32(return_pc) << "u) goto L_"
-                                 << psprecomp::hex32(return_pc).substr(2) << ";\n";
+                                 << address_literal(return_pc) << ") goto " << label_name(return_pc) << ";\n";
                         } else {
                             body << "    (void)rt.invoke_chained_call(ctx, &aot_mem);\n";
                         }
@@ -1276,26 +1339,27 @@ std::string emit_function_source(const GeneratedFunctionInput &function,
             if (decoded.kind == psprecomp::OpcodeKind::Syscall ||
                 decoded.kind == psprecomp::OpcodeKind::Vfpu ||
                 decoded.kind == psprecomp::OpcodeKind::Unsupported) {
-                body << "    rt.unsupported(" << psprecomp::hex32(pc) << "u, "
+                body << "    rt.unsupported(" << address_literal(pc) << ", "
                      << psprecomp::hex32(decoded.word) << "u, \""
                      << cpp_escape(decoded.mnemonic) << " not lowered yet\"); return;\n";
                 break;
             }
 
-            body << emit_regular(decoded, pc);
+            body << emit_instruction(decoded, pc);
             const std::uint32_t next = pc + 4u;
             if (!function.instructions.contains(next)) {
-                body << "    ctx.pc = " << psprecomp::hex32(next) << "u; return;\n";
+                body << "    ctx.pc = " << address_literal(next) << "; return;\n";
                 break;
             }
             if (function.entry_labels.contains(next)) {
-                body << "    goto L_" << psprecomp::hex32(next).substr(2) << ";\n";
+                body << "    goto " << label_name(next) << ";\n";
                 break;
             }
             pc = next;
         }
     }
     body << "}\n\n";
+    if (g_template.on) return body.str();
     body << "void " << cpp_name << "(CorpusRuntime &rt, AllegrexContext &ctx) {\n"
          << "    auto aot_mem = rt.memory().aot_fast_view();\n"
          << "    " << cpp_name << "_entry(rt, ctx, 0u, aot_mem);\n}\n\n";
@@ -1880,6 +1944,160 @@ int generate_auto(const std::filesystem::path &elf_path,
     return 0;
 }
 
+
+// --templates: an overlay as instances of function templates. Each function
+// (from one analysis seed to the next) is emitted in template mode; its text
+// names the template, t<hash>.cpp, written once however many functions (in
+// this module or, pooled, in others) have it. The module itself keeps only a
+// table per function, K: its address, then the value of each relocated word
+// (RELOCS: one offset from the load base a line, hex, the words that change
+// when the module or what it links to moves), and a two-line thunk the
+// runtime registers at each of its words. A function template mode cannot
+// write is emitted as plain code in the module.
+int generate_templates(const std::filesystem::path &elf_path, const std::filesystem::path &output_dir,
+                       std::uint32_t load_base, const std::filesystem::path &relocs_path,
+                       const std::vector<psprecomp::ExecutableRange> &extra_code_ranges) {
+    const auto elf = psprecomp::Elf32Image::from_file(elf_path);
+    psprecomp::GuestMemory memory(elf.required_ram_size(load_base));
+    (void)elf.load_and_relocate(memory, load_base);
+    std::vector<psprecomp::PspImport> imports;
+    if (const auto module = elf.find_module_info(memory, load_base)) imports = elf.scan_imports(memory, *module);
+    std::set<std::uint32_t> import_stubs;
+    for (const auto &import : imports) import_stubs.insert(import.stub_address);
+    const auto program = psprecomp::analyze_program(elf, memory, load_base, 131072u, extra_code_ranges);
+    if (program.executable_ranges.empty()) throw psprecomp::Error("ELF has no executable ranges");
+
+    std::set<std::uint32_t> relocated;
+    {
+        std::ifstream in(relocs_path);
+        if (!in) throw psprecomp::Error("Cannot open relocations: " + relocs_path.string());
+        std::string line;
+        while (in >> line) relocated.insert(load_base + parse_hex(line));
+    }
+
+    std::set<std::uint32_t> emitted;
+    for (const auto &range : program.executable_ranges)
+        for (std::uint32_t pc = range.start; pc + 4u <= range.end; pc += 4u) emitted.insert(pc);
+    std::set<std::uint32_t> starts;
+    for (const auto &range : program.executable_ranges) starts.insert(range.start);
+    for (const auto &[address, name] : program.seeds) {
+        (void)name;
+        if (emitted.contains(address)) starts.insert(address);
+    }
+
+    std::filesystem::create_directories(output_dir);
+    struct Instance {
+        std::uint32_t start, end;
+        std::string function;          // what the thunk calls
+        std::vector<std::uint32_t> k;  // empty: plain code, no table
+    };
+    std::vector<Instance> instances;
+    std::set<std::string> templates_written;
+    std::ostringstream plain;          // functions template mode refused
+    std::size_t refused = 0u;
+    const auto lower = [](std::string text) {
+        text = lower_constant_gpr_writes(std::move(text));
+        text = lower_constant_fpr_accesses(std::move(text));
+        text = lower_aot_memory_accesses(std::move(text));
+        return lower_constant_vfpu_accesses(std::move(text));
+    };
+    for (auto it = starts.begin(); it != starts.end(); ++it) {
+        const std::uint32_t start = *it;
+        const auto next = std::next(it);
+        std::uint32_t end = start;
+        GeneratedFunctionInput input{"T", start, {}, {}, 0u, 0u, nullptr, &import_stubs, nullptr};
+        for (std::uint32_t pc = start; emitted.contains(pc) && (next == starts.end() || pc < *next); pc += 4u) {
+            input.instructions.insert(pc);
+            input.entry_labels.insert(pc);
+            end = pc + 4u;
+        }
+        if (input.instructions.empty()) continue;
+        // Relocated words of the function, and of the delay slot after its
+        // last word, in address order: K[1], K[2], ...
+        g_template = {true, start, {}};
+        std::vector<std::uint32_t> k{start};
+        for (auto site = relocated.lower_bound(start); site != relocated.end() && *site <= end; ++site) {
+            g_template.sites[*site] = static_cast<std::uint32_t>(k.size());
+            k.push_back(relocated_value(psprecomp::decode_allegrex(memory.load32(*site)), *site));
+        }
+        std::string text;
+        try {
+            text = lower(emit_function_source(input, memory, "TEMPLATE"));
+        } catch (const TemplateRefused &) {
+            g_template = {};
+            g_jump_target.clear();
+            g_imm_override.clear();
+            const std::string name = g_symbol_prefix + "_p" + psprecomp::hex32(start).substr(2);
+            plain << lower(emit_function_source(input, memory, name));
+            instances.push_back({start, end, name, {}});
+            ++refused;
+            continue;
+        }
+        g_template = {};
+        const std::string digest = psprecomp::sha256_bytes(
+            std::span(reinterpret_cast<const std::uint8_t *>(text.data()), text.size()));
+        const std::string name = "t" + digest.substr(0, 16);
+        if (templates_written.insert(name).second) {
+            std::string body = text;
+            for (std::size_t at = 0; (at = body.find("TEMPLATE", at)) != std::string::npos; at += name.size())
+                body.replace(at, 8u, name);
+            std::ostringstream out;
+            out << "#include \"psprecomp/corpus_abi.hpp\"\n#include <atomic>\n#include <bit>\n#include <cmath>\n"
+                   "#include <cstdint>\n#include <limits>\n\nnamespace psprecomp {\n"
+                << body << "} // namespace psprecomp\n";
+            (void)write_text_if_changed(output_dir / ("generated_" + name + ".cpp"), out.str());
+        }
+        instances.push_back({start, end, name, std::move(k)});
+    }
+
+    // The module: thunks, tables and registration.
+    std::ostringstream registry;
+    registry << "#include \"psprecomp/corpus_abi.hpp\"\n#include <atomic>\n#include <bit>\n#include <cmath>\n"
+                "#include <cstdint>\n#include <limits>\n\nnamespace psprecomp {\n";
+    std::set<std::string> declared;
+    for (const auto &instance : instances)
+        if (!instance.k.empty() && declared.insert(instance.function).second)
+            registry << "void " << instance.function
+                     << "_entry(CorpusRuntime &, AllegrexContext &, std::uint16_t, AotFastView &, const std::uint32_t *);\n";
+    registry << plain.str();
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        const auto &instance = instances[i];
+        if (instance.k.empty()) continue;
+        registry << "static const std::uint32_t k" << i << "[] = {";
+        for (const auto value : instance.k) registry << psprecomp::hex32(value) << "u,";
+        registry << "};\nstatic void i" << i << "(CorpusRuntime &rt, AllegrexContext &ctx) { auto m = rt.memory().aot_fast_view(); "
+                 << instance.function << "_entry(rt, ctx, 0u, m, k" << i << "); }\n";
+    }
+    write_import_wrappers(registry, imports);
+    registry << "const char *" << g_symbol_prefix << "_corpus_source_sha256() { return \""
+             << psprecomp::sha256_file(elf_path) << "\"; }\n\n";
+    registry << "struct " << g_symbol_prefix << "_instance { std::uint32_t start, end; CorpusFunction function; };\n"
+             << "static const " << g_symbol_prefix << "_instance kInstances[] = {\n";
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        const auto &instance = instances[i];
+        registry << "    {" << psprecomp::hex32(instance.start) << "u, " << psprecomp::hex32(instance.end) << "u, &"
+                 << (instance.k.empty() ? instance.function : "i" + std::to_string(i)) << "},\n";
+    }
+    registry << "};\n\nvoid register_" << g_symbol_prefix << "_functions(CorpusRuntime &runtime) {\n"
+             << "    for (const auto &instance : kInstances)\n"
+             << "        for (std::uint32_t address = instance.start; address < instance.end; address += 4u)\n"
+             << "            runtime.register_function(address, instance.function, \"recomp_unit_template\");\n";
+    for (std::size_t i = 0; i < imports.size(); ++i)
+        registry << "    runtime.register_function(" << psprecomp::hex32(imports[i].stub_address) << "u, &import_" << i
+                 << ", \"" << cpp_escape(imports[i].library) << "::" << psprecomp::hex32(imports[i].nid) << "\");\n";
+    registry << "}\n} // namespace psprecomp\n";
+    (void)write_text_if_changed(output_dir / (g_symbol_prefix + "_registry.cpp"), registry.str());
+
+    std::size_t templated = 0u;
+    for (const auto &instance : instances) templated += instance.k.empty() ? 0u : 1u;
+    std::cout << "Template codegen completed\n"
+              << "  functions:         " << instances.size() << "\n"
+              << "  templated:         " << templated << "\n"
+              << "  plain (refused):   " << refused << "\n"
+              << "  distinct templates:" << templates_written.size() << "\n";
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1888,6 +2106,7 @@ int main(int argc, char **argv) {
             std::vector<std::string> positional;
             std::vector<psprecomp::ExecutableRange> extra_code;
             bool compact = false;
+            std::filesystem::path relocs;
             for (int i = 4; i < argc; ++i) {
                 const std::string_view option(argv[i]);
                 if (option == "--compact") {
@@ -1898,6 +2117,11 @@ int main(int argc, char **argv) {
                 // stays out of the main executable's fast unit table.
                 if (option == "--prefix" && i + 1 < argc) {
                     g_symbol_prefix = argv[++i];
+                    continue;
+                }
+                // Overlays only: emit function templates (generate_templates).
+                if (option == "--templates" && i + 1 < argc) {
+                    relocs = argv[++i];
                     continue;
                 }
                 // Code outside the executable sections, as START-END (end
@@ -1924,6 +2148,10 @@ int main(int argc, char **argv) {
                 return 2;
             }
             if (unit_span == 0u || (unit_span & 3u) != 0u) throw psprecomp::Error("unit_span_bytes must be non-zero and 4-byte aligned");
+            if (!relocs.empty()) {
+                if (g_symbol_prefix == "recomp") throw psprecomp::Error("--templates needs --prefix (overlays only)");
+                return generate_templates(argv[1], argv[3], load_base, relocs, extra_code);
+            }
             return generate_auto(argv[1], argv[3], load_base, unit_span, g_symbol_prefix == "recomp", extra_code, compact);
         }
         if (argc == 4) return generate_manual(argv[1], argv[2], argv[3]);
