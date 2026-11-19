@@ -605,6 +605,16 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
     endif()
 endfunction()
 
+# Generated libraries carry no debug information (-g0); their symbol tables,
+# a name for every generated function, were a third of an overlay's size. The
+# host finds what it needs by dynamic symbol, which stripping keeps. macOS
+# release packaging strips its own copies.
+function(_portablekit_strip_symbols target)
+    if(NOT MSVC AND NOT APPLE)
+        target_link_options(${target} PRIVATE -s)
+    endif()
+endfunction()
+
 # The function templates of every overlay (psp_recomp --templates): their
 # sources and table.cpp, which lists them, become one library in the overlay
 # directory. The host loads it with the overlays and binds them to it.
@@ -626,6 +636,7 @@ function(_portablekit_add_templates template_dir output_dir)
     if(PORTABLEKIT_RELEASE_LINK_OPTIONS)
         target_link_options(${target} PRIVATE ${PORTABLEKIT_RELEASE_LINK_OPTIONS})
     endif()
+    _portablekit_strip_symbols(${target})
     set_target_properties(${target} PROPERTIES
         JOB_POOL_COMPILE psprecomp_generated
         CXX_VISIBILITY_PRESET hidden
@@ -714,6 +725,7 @@ function(_portablekit_add_overlay host_target meta_path output_dir)
     if(PORTABLEKIT_RELEASE_LINK_OPTIONS)
         target_link_options(${target} PRIVATE ${PORTABLEKIT_RELEASE_LINK_OPTIONS})
     endif()
+    _portablekit_strip_symbols(${target})
     set_target_properties(${target} PROPERTIES
         PREFIX ""
         SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"

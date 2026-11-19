@@ -65,8 +65,9 @@ from one analysis seed to the next, once as a template: its own addresses are
 of the template's text names it (`generated_t<id>.cpp`), so a function with
 the same code anywhere, in any module, any release or any game built on the
 same engine, has the same template. The module's own library keeps only a
-table per function and a thunk the runtime registers at each of its words;
-without `--templates` the output is unchanged.
+table per function and one dispatcher, registered at each of their words,
+which finds the function from the guest PC and calls its template with its
+table; without `--templates` the output is unchanged.
 
 The port pools the templates of all its overlays in one directory with a
 `table.cpp` listing them by id (`host/overlay_module.hpp`) and passes it to

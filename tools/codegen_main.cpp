@@ -2056,7 +2056,10 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
         instances.push_back({start, end, name, std::move(k)});
     }
 
-    // The module: the templates it uses by id, thunks, tables and registration.
+    // The module: the templates it uses by id, its functions and their K
+    // tables, and one dispatcher registered at each of their words, which
+    // finds the function from ctx.pc (an index of 64-byte granules, then a
+    // step or two) and calls its template with its K.
     std::map<std::string, std::size_t> template_index;
     for (const auto &instance : instances)
         if (!instance.k.empty()) template_index.emplace(instance.function, 0u);
@@ -2064,6 +2067,12 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
         std::size_t next_index = 0u;
         for (auto &[name, index] : template_index) index = next_index++;
     }
+    std::vector<const Instance *> functions;
+    for (const auto &instance : instances)
+        if (!instance.k.empty()) functions.push_back(&instance);
+    const std::size_t count = functions.size();
+    const std::size_t slots = std::max<std::size_t>(count, 1u);
+    const std::string index_type = count + 1u <= 0xFFFFu ? "std::uint16_t" : "std::uint32_t";
     std::ostringstream registry;
     registry << "#define PORTABLEKIT_OVERLAY_MODULE 1\n#include \"overlay_module.hpp\"\n"
                 "#include \"psprecomp/corpus_abi.hpp\"\n#include <algorithm>\n#include <atomic>\n#include <bit>\n"
@@ -2074,34 +2083,64 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
     for (const auto &[name, index] : template_index) registry << "0x" << name.substr(1) << "ull,";
     registry << "};\n";
     registry << plain.str();
-    for (std::size_t i = 0; i < instances.size(); ++i) {
-        const auto &instance = instances[i];
-        if (instance.k.empty()) continue;
-        registry << "static const std::uint32_t k" << i << "[] = {";
-        for (const auto value : instance.k) registry << psprecomp::hex32(value) << "u,";
-        registry << "};\nstatic void i" << i << "(CorpusRuntime &rt, AllegrexContext &ctx) { g_templates["
-                 << template_index[instance.function] << "](rt, ctx, k" << i << "); }\n";
+    const auto list = [&](const char *type, const char *name, std::size_t size, const auto &value) {
+        registry << "static const " << type << " " << name << "[" << size << "] = {";
+        for (std::size_t i = 0; i < count; ++i) registry << value(i) << ",";
+        registry << "};\n";
+    };
+    // Each function's start, then the last one's end, where the step in
+    // dispatch() stops.
+    registry << "static const std::uint32_t kStarts[" << slots + 1u << "] = {";
+    for (const auto *function : functions) registry << psprecomp::hex32(function->start) << "u,";
+    registry << (count ? psprecomp::hex32(functions.back()->end) : std::string("0x00000000")) << "u};\n";
+    list("std::uint32_t", "kEnds", slots, [&](std::size_t i) { return psprecomp::hex32(functions[i]->end) + "u"; });
+    list(index_type.c_str(), "kTemplate", slots,
+         [&](std::size_t i) { return std::to_string(template_index[functions[i]->function]); });
+    std::vector<std::uint32_t> offsets;
+    std::size_t k_words = 0u;
+    for (const auto *function : functions) {
+        offsets.push_back(static_cast<std::uint32_t>(k_words));
+        k_words += function->k.size();
     }
+    list("std::uint32_t", "kKOffset", slots, [&](std::size_t i) { return std::to_string(offsets[i]); });
+    registry << "static const std::uint32_t kK[" << std::max<std::size_t>(k_words, 1u) << "] = {";
+    for (const auto *function : functions)
+        for (const auto value : function->k) registry << psprecomp::hex32(value) << "u,";
+    registry << "};\n";
+    // The function at or before each granule's first address.
+    const std::uint32_t first = count ? functions.front()->start : 0u;
+    const std::uint32_t span = count ? functions.back()->end - first : 0u;
+    const std::size_t granules = std::max<std::size_t>((span + 63u) / 64u, 1u);
+    registry << "static const " << index_type << " kGranules[" << granules << "] = {";
+    for (std::size_t g = 0, i = 0; count && g < granules; ++g) {
+        const std::uint32_t address = first + static_cast<std::uint32_t>(g) * 64u;
+        while (i + 1u < count && functions[i + 1u]->start <= address) ++i;
+        registry << i << ",";
+    }
+    registry << "};\n";
+    registry << "static void dispatch(CorpusRuntime &rt, AllegrexContext &ctx) {\n"
+             << "    const std::uint32_t pc = ctx.pc;\n"
+             << "    const std::uint32_t granule = (pc - " << psprecomp::hex32(first) << "u) >> 6u;\n"
+             << "    if (granule >= " << granules << "u) { rt.unsupported(pc, 0u, \"outside the module's functions\"); return; }\n"
+             << "    std::uint32_t i = kGranules[granule];\n"
+             << "    while (kStarts[i + 1u] <= pc) ++i;\n"
+             << "    g_templates[kTemplate[i]](rt, ctx, kK + kKOffset[i]);\n"
+             << "}\n";
     write_import_wrappers(registry, imports);
     registry << "const char *" << g_symbol_prefix << "_corpus_source_sha256() { return \""
              << psprecomp::sha256_file(elf_path) << "\"; }\n\n";
-    // template: the index in g_templates, or -1 for plain code.
-    registry << "struct " << g_symbol_prefix << "_instance { std::uint32_t start, end; CorpusFunction function; int "
-                "template_index; };\n"
-             << "static const " << g_symbol_prefix << "_instance kInstances[] = {\n";
-    for (std::size_t i = 0; i < instances.size(); ++i) {
-        const auto &instance = instances[i];
-        registry << "    {" << psprecomp::hex32(instance.start) << "u, " << psprecomp::hex32(instance.end) << "u, &"
-                 << (instance.k.empty() ? instance.function : "i" + std::to_string(i)) << ", "
-                 << (instance.k.empty() ? std::string("-1") : std::to_string(template_index[instance.function]))
-                 << "},\n";
-    }
-    registry << "};\n\nvoid register_" << g_symbol_prefix << "_functions(CorpusRuntime &runtime) {\n"
-             << "    for (const auto &instance : kInstances) {\n"
-             << "        if (instance.template_index >= 0 && g_templates[instance.template_index] == nullptr) continue;\n"
-             << "        for (std::uint32_t address = instance.start; address < instance.end; address += 4u)\n"
-             << "            runtime.register_function(address, instance.function, \"recomp_unit_template\");\n"
+    registry << "void register_" << g_symbol_prefix << "_functions(CorpusRuntime &runtime) {\n"
+             << "    for (std::uint32_t i = 0; i < " << count << "u; ++i) {\n"
+             << "        if (g_templates[kTemplate[i]] == nullptr) continue;  // not in the template library\n"
+             << "        for (std::uint32_t address = kStarts[i]; address < kEnds[i]; address += 4u)\n"
+             << "            runtime.register_function(address, &dispatch, \"recomp_unit_template\");\n"
              << "    }\n";
+    for (const auto &instance : instances)
+        if (instance.k.empty())
+            registry << "    for (std::uint32_t address = " << psprecomp::hex32(instance.start) << "u; address < "
+                     << psprecomp::hex32(instance.end) << "u; address += 4u)\n"
+                     << "        runtime.register_function(address, &" << instance.function << ", \"recomp_unit_"
+                     << instance.function << "\");\n";
     for (std::size_t i = 0; i < imports.size(); ++i)
         registry << "    runtime.register_function(" << psprecomp::hex32(imports[i].stub_address) << "u, &import_" << i
                  << ", \"" << cpp_escape(imports[i].library) << "::" << psprecomp::hex32(imports[i].nid) << "\");\n";
