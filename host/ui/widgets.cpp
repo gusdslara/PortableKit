@@ -3,6 +3,7 @@
 #include "ui/layer.hpp"
 
 #include "gpu/vulkan_renderer.hpp"
+#include "settings/settings.hpp"
 
 #include "imgui_internal.h"
 
@@ -264,8 +265,12 @@ void begin_panel(const char *id, const std::string &title, const std::string &su
     const ImGuiIO &io = ImGui::GetIO();
     if (dim_game) ImGui::GetBackgroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize, colors::kBackdrop);
     const float margin = std::round(std::min(io.DisplaySize.x, io.DisplaySize.y) * 0.03f);
-    const ImVec2 size{std::min(io.DisplaySize.x - 2.0f * margin, font() * 46.0f),
-                      std::min(io.DisplaySize.y - 2.0f * margin, font() * 31.0f)};
+    // The compact interface's smaller text goes in a panel that keeps the
+    // screen, so more rows show at once instead of the same rows in a smaller
+    // box. Both stay inside the margin.
+    const bool compact = settings::current().compact_interface;
+    const ImVec2 size{std::min(io.DisplaySize.x - 2.0f * margin, font() * (compact ? 64.0f : 46.0f)),
+                      std::min(io.DisplaySize.y - 2.0f * margin, font() * (compact ? 52.0f : 31.0f))};
     ImGui::SetNextWindowPos({io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::Begin(id, nullptr,
