@@ -5,6 +5,7 @@
 #include "settings/settings.hpp"
 #include "perf/frame_stats.hpp"
 #include "perf/perf_overlay.hpp"
+#include "ui/sizing.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,6 +76,14 @@ void test_portable_folder() {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "compact") {
+        check(current().compact_interface, "compact interface loads from settings.ini");
+        save();
+        const auto entries = portablekit::install::read_settings_file(portablekit::install::user_data_directory());
+        const auto entry = entries.find("ui.compact_interface");
+        check(entry != entries.end() && entry->second == "1", "compact interface survives settings save");
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "fps") {
         using namespace portablekit;
         check(current().perf == PerfDisplay::Fps, "FPS override selects the counter");
@@ -104,6 +113,12 @@ int main(int argc, char **argv) {
         return failures ? 1 : 0;
     }
     test_desktop_is_the_declared_defaults();
+    check(!Settings{}.compact_interface, "compact interface is opt-in");
+    check(portablekit::ui::interface_font_size(1080, 1, false) == 37, "automatic 1080p sizing stays unchanged");
+    check(portablekit::ui::interface_font_size(1080, 1, true) == 20, "compact 1080p interface uses desktop text size");
+    check(portablekit::ui::interface_font_size(2160, 2, true) == 40, "compact interface respects high DPI");
+    check(portablekit::ui::interface_font_size(544, 1, true) == 18, "compact mode never enlarges small windows");
+    check(portablekit::ui::interface_font_size(1080, 0, true) == 20, "unknown display DPI falls back to standard DPI");
     test_portable_folder();
     test_android();
     test_this_build();

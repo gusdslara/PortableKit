@@ -159,7 +159,7 @@ void draw_preview() {
     ImGui::Dummy({width, height});
     ImDrawList *draw = ImGui::GetWindowDrawList();
     draw->AddRectFilled({min.x + px(16.0f), min.y + px(4.0f)}, {min.x + width - px(16.0f), min.y + height - px(4.0f)},
-                        IM_COL32(0, 0, 0, 90), px(6.0f));
+                        colors::kRow, 0.0f);
     const float shown = std::min(static_cast<float>(p.width), width - px(48.0f));
     const ImVec2 at{min.x + px(24.0f), min.y + px(10.0f)};
     draw->AddImage(p.texture->GetTexRef(), at, {at.x + shown, at.y + static_cast<float>(size)}, {0.0f, 0.0f},

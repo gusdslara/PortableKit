@@ -152,6 +152,7 @@ struct Settings {
     std::string gps_location;          // "latitude, longitude" for a game's GPS receiver; empty: none plugged in
 
     // Interface
+    bool compact_interface{};         // smaller menus, sized for the display's DPI
     bool menu_pause{true};             // opening the menu pauses the game
     bool menu_pause_multiplayer{};     // ...also during ad hoc play, where a paused game stops answering its peers
     bool menu_on_focus_loss{};         // another window taking the focus opens the menu

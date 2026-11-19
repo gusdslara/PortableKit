@@ -81,7 +81,7 @@ Row row(const char *label, const RowOptions &options, ImU32 color = colors::kTex
     result.hovered = ImGui::IsItemHovered();
 
     ImDrawList *draw = ImGui::GetWindowDrawList();
-    const float rounding = px(6.0f);
+    const float rounding = 0.0f;
     if (result.focused) {
         draw->AddRectFilled(result.min, result.max, colors::kRowFocus, rounding);
         draw->AddRectFilled(result.min, {result.min.x + px(4.0f), result.max.y}, colors::kAccent, rounding,
@@ -118,17 +118,17 @@ float draw_value(const Row &r, const std::string &value, const RowOptions &optio
     return x;
 }
 
-// A rounded label such as a shoulder button or a key.
+// A square label such as a shoulder button or a key.
 float draw_cap(ImDrawList *draw, ImVec2 at, const char *text, bool filled) {
     const float height = font() * 1.15f;
     const ImVec2 text_size = ImGui::CalcTextSize(text);
     const float width = std::max(height, text_size.x + font() * 0.7f);
     const ImVec2 min{at.x, at.y + (font() - height) * 0.5f};
     const ImVec2 max{min.x + width, min.y + height};
-    if (filled) draw->AddRectFilled(min, max, colors::kAccent, height * 0.3f);
-    else draw->AddRect(min, max, colors::kTextDim, height * 0.3f, 0, px(1.5f));
+    if (filled) draw->AddRectFilled(min, max, colors::kAccent, 0.0f);
+    else draw->AddRect(min, max, colors::kTextDim, 0.0f, 0, px(1.5f));
     draw->AddText({min.x + (width - text_size.x) * 0.5f, min.y + (height - text_size.y) * 0.5f},
-                  filled ? colors::kPanel : colors::kText, text);
+                  colors::kText, text);
     return width;
 }
 
@@ -149,7 +149,7 @@ float draw_face(ImDrawList *draw, ImVec2 at, SDL_GamepadButton button) {
         default: label = SDL_GAMEPAD_BUTTON_LABEL_Y; break;
         }
     }
-    const ImU32 ink = colors::kPanel;
+    const ImU32 ink = colors::kText;
     const float s = radius * 0.45f;
     const float thickness = std::max(1.5f, radius * 0.16f);
     switch (label) {
@@ -210,18 +210,19 @@ const char *select_name() {
 ImGuiStyle make_style(float scale, float font_size) {
     ImGuiStyle style;
     ImGui::StyleColorsDark(&style);
-    style.WindowRounding = 12.0f;
-    style.ChildRounding = 8.0f;
-    style.FrameRounding = 6.0f;
-    style.PopupRounding = 10.0f;
-    style.GrabRounding = 6.0f;
+    style.WindowRounding = 0.0f;
+    style.ChildRounding = 0.0f;
+    style.FrameRounding = 0.0f;
+    style.PopupRounding = 0.0f;
+    style.GrabRounding = 0.0f;
     style.WindowBorderSize = 1.5f;
     style.PopupBorderSize = 1.5f;
     style.WindowPadding = {26.0f, 20.0f};
     style.FramePadding = {12.0f, 7.0f};
     style.ItemSpacing = {10.0f, 4.0f};
     style.ScrollbarSize = 10.0f;
-    style.ScrollbarRounding = 5.0f;
+    style.ScrollbarRounding = 0.0f;
+    style.TabRounding = 0.0f;
     style.ScaleAllSizes(scale);
     style.FontSizeBase = font_size;
 
@@ -231,18 +232,29 @@ ImGuiStyle make_style(float scale, float font_size) {
     c[ImGuiCol_TextDisabled] = rgba(colors::kTextDisabled);
     c[ImGuiCol_WindowBg] = rgba(colors::kPanel);
     c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_PopupBg] = rgba(IM_COL32(38, 27, 19, 252));
-    c[ImGuiCol_ModalWindowDimBg] = rgba(IM_COL32(8, 5, 3, 150));
+    c[ImGuiCol_PopupBg] = rgba(colors::kPanel);
+    c[ImGuiCol_ModalWindowDimBg] = rgba(colors::kBackdrop);
     c[ImGuiCol_Border] = rgba(colors::kPanelEdge);
-    c[ImGuiCol_FrameBg] = rgba(IM_COL32(255, 240, 210, 20));
+    c[ImGuiCol_FrameBg] = rgba(colors::kRow);
     c[ImGuiCol_FrameBgHovered] = rgba(colors::kRowHover);
     c[ImGuiCol_FrameBgActive] = rgba(colors::kRowFocus);
-    c[ImGuiCol_TextSelectedBg] = rgba(IM_COL32(217, 166, 75, 110));
+    c[ImGuiCol_TextSelectedBg] = rgba(colors::kRowFocus);
     c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab] = rgba(IM_COL32(143, 93, 36, 160));
-    c[ImGuiCol_ScrollbarGrabHovered] = rgba(IM_COL32(176, 122, 54, 200));
+    c[ImGuiCol_ScrollbarGrab] = rgba(colors::kPanelEdge);
+    c[ImGuiCol_ScrollbarGrabHovered] = rgba(colors::kTextDim);
     c[ImGuiCol_ScrollbarGrabActive] = rgba(colors::kAccent);
-    c[ImGuiCol_Separator] = rgba(IM_COL32(143, 93, 36, 120));
+    c[ImGuiCol_Separator] = rgba(colors::kPanelEdge);
+    c[ImGuiCol_SeparatorHovered] = rgba(colors::kAccentBright);
+    c[ImGuiCol_SeparatorActive] = rgba(colors::kAccent);
+    c[ImGuiCol_Button] = rgba(colors::kRow);
+    c[ImGuiCol_ButtonHovered] = rgba(colors::kRowHover);
+    c[ImGuiCol_ButtonActive] = rgba(colors::kRowFocus);
+    c[ImGuiCol_Header] = rgba(colors::kRowFocus);
+    c[ImGuiCol_HeaderHovered] = rgba(colors::kRowHover);
+    c[ImGuiCol_HeaderActive] = rgba(colors::kRowFocus);
+    c[ImGuiCol_CheckMark] = rgba(colors::kText);
+    c[ImGuiCol_SliderGrab] = rgba(colors::kText);
+    c[ImGuiCol_SliderGrabActive] = rgba(colors::kAccentBright);
     // Rows draw their own focus; ImGui's rectangle would double it.
     c[ImGuiCol_NavCursor] = ImVec4(0, 0, 0, 0);
     return style;
@@ -276,8 +288,7 @@ void begin_panel(const char *id, const std::string &title, const std::string &su
     }
     const ImVec2 line = ImGui::GetCursorScreenPos();
     const float line_width = ImGui::GetContentRegionAvail().x;
-    draw->AddRectFilledMultiColor(line, {line.x + line_width, line.y + px(2.0f)}, colors::kAccent,
-                                  IM_COL32(143, 93, 36, 0), IM_COL32(143, 93, 36, 0), colors::kAccent);
+    draw->AddRectFilled(line, {line.x + line_width, line.y + px(2.0f)}, colors::kAccent);
     ImGui::Dummy({0.0f, px(10.0f)});
 }
 
@@ -305,7 +316,7 @@ void begin_footer() {
     ImDrawList *draw = ImGui::GetWindowDrawList();
     const ImVec2 line = ImGui::GetCursorScreenPos();
     const float width = ImGui::GetContentRegionAvail().x;
-    draw->AddLine({line.x, line.y + px(4.0f)}, {line.x + width, line.y + px(4.0f)}, IM_COL32(143, 93, 36, 90),
+    draw->AddLine({line.x, line.y + px(4.0f)}, {line.x + width, line.y + px(4.0f)}, colors::kPanelEdge,
                   px(1.0f));
     ImGui::Dummy({0.0f, px(10.0f)});
     // Two lines for the description, whatever it holds, so the hints stay put.
@@ -364,13 +375,13 @@ bool tab_bar(const char *const *labels, int count, int &selected) {
         const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
         const bool active = i == selected;
-        if (hovered && !active) draw->AddRectFilled(min, max, colors::kRowHover, px(6.0f));
+        if (hovered && !active) draw->AddRectFilled(min, max, colors::kRowHover, 0.0f);
         const ImVec2 size = ImGui::CalcTextSize(labels[i]);
         draw->AddText({min.x + (tab_width - size.x) * 0.5f, min.y + (height - size.y) * 0.5f},
                       active ? colors::kAccentBright : colors::kTextDim, labels[i]);
         if (active)
             draw->AddRectFilled({min.x + tab_width * 0.18f, max.y - px(3.0f)}, {max.x - tab_width * 0.18f, max.y},
-                                colors::kAccent, px(2.0f));
+                                colors::kAccent, 0.0f);
     }
     ImGui::PopItemFlag();
     ImGui::SetCursorScreenPos({start.x, start.y + height + px(8.0f)});
@@ -424,10 +435,12 @@ bool toggle_row(const char *label, bool value, const RowOptions &options) {
     ImDrawList *draw = ImGui::GetWindowDrawList();
     const bool on = toggled ? !value : value;
     const ImU32 track = options.disabled ? colors::kTrack : on ? colors::kAccent : colors::kTrack;
-    draw->AddRectFilled(min, max, track, height * 0.5f);
+    draw->AddRectFilled(min, max, track, 0.0f);
     const float knob = height * 0.5f - px(3.0f);
     const ImVec2 knob_center{on ? max.x - height * 0.5f : min.x + height * 0.5f, mid_y};
-    draw->AddCircleFilled(knob_center, knob, options.disabled ? colors::kTextDisabled : colors::kText);
+    draw->AddRectFilled({knob_center.x - knob, knob_center.y - knob},
+                        {knob_center.x + knob, knob_center.y + knob},
+                        options.disabled ? colors::kTextDisabled : colors::kText);
     draw_value(r, on ? "On" : "Off", options, px(16.0f) + width + px(12.0f),
                on ? colors::kAccentBright : colors::kTextDim);
     return toggled;
@@ -464,11 +477,13 @@ bool slider_row(const char *label, int &value, int minimum, int maximum, int ste
 
     const float t = static_cast<float>(value - minimum) / static_cast<float>(std::max(1, maximum - minimum));
     const bool live = (r.focused || r.hovered) && !options.disabled;
-    draw->AddRectFilled(bar_min, bar_max, colors::kTrack, px(3.0f));
+    draw->AddRectFilled(bar_min, bar_max, colors::kTrack, 0.0f);
     draw->AddRectFilled(bar_min, {bar_min.x + bar_width * t, bar_max.y},
-                        options.disabled ? colors::kTextDisabled : colors::kAccent, px(3.0f));
-    draw->AddCircleFilled({bar_min.x + bar_width * t, mid_y}, font() * (live ? 0.42f : 0.34f),
-                          options.disabled ? colors::kTextDisabled : live ? colors::kAccentBright : colors::kText);
+                        options.disabled ? colors::kTextDisabled : colors::kAccent, 0.0f);
+    const float handle = font() * (live ? 0.42f : 0.34f);
+    draw->AddRectFilled({bar_min.x + bar_width * t - handle * 0.35f, mid_y - handle},
+                        {bar_min.x + bar_width * t + handle * 0.35f, mid_y + handle},
+                        options.disabled ? colors::kTextDisabled : colors::kText);
     char text[32];
     if (shown_per_unit != 0.0)
         std::snprintf(text, sizeof(text), format, value * shown_per_unit);
@@ -562,7 +577,7 @@ void info_row(const char *label, const std::string &value) {
     const bool focused = ImGui::IsItemFocused();
     ImDrawList *draw = ImGui::GetWindowDrawList();
     const ImVec2 max{min.x + width + px(32.0f), min.y + height};
-    if (focused) draw->AddRectFilled(min, max, colors::kRowFocus, px(6.0f));
+    if (focused) draw->AddRectFilled(min, max, colors::kRowFocus, 0.0f);
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.8f);
     draw->AddText({min.x + px(16.0f), min.y + px(5.0f)}, colors::kTextDim, label,
                   shown_end(label));
@@ -591,14 +606,14 @@ bool big_button(const char *label, float width, bool primary, bool disabled) {
     const bool focused = ImGui::IsItemFocused();
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList *draw = ImGui::GetWindowDrawList();
-    const float rounding = px(8.0f);
+    const float rounding = 0.0f;
     ImU32 text = colors::kText;
     if (disabled) {
         draw->AddRect(min, max, colors::kTextDisabled, rounding, 0, px(1.5f));
         text = colors::kTextDisabled;
     } else if (primary) {
         draw->AddRectFilled(min, max, focused || hovered ? colors::kAccentBright : colors::kAccent, rounding);
-        text = colors::kPanel;
+        text = colors::kText;
     } else {
         draw->AddRectFilled(min, max, focused ? colors::kRowFocus : hovered ? colors::kRowHover : colors::kRow,
                             rounding);
@@ -606,7 +621,7 @@ bool big_button(const char *label, float width, bool primary, bool disabled) {
     }
     if (focused && !disabled)
         draw->AddRect({min.x - px(3.0f), min.y - px(3.0f)}, {max.x + px(3.0f), max.y + px(3.0f)},
-                      colors::kAccentBright, rounding + px(3.0f), 0, px(2.0f));
+                      colors::kAccentBright, rounding, 0, px(2.0f));
     const char *end = shown_end(label);
     const ImVec2 size = ImGui::CalcTextSize(label, end);
     draw->AddText({min.x + (width - size.x) * 0.5f, min.y + (height - size.y) * 0.5f}, text, label, end);
@@ -620,10 +635,10 @@ void progress_bar(float fraction, const std::string &overlay) {
     ImGui::Dummy({width, height});
     ImDrawList *draw = ImGui::GetWindowDrawList();
     const ImVec2 max{min.x + width, min.y + height};
-    draw->AddRectFilled(min, max, colors::kTrack, height * 0.5f);
+    draw->AddRectFilled(min, max, colors::kTrack, 0.0f);
     const float filled = width * std::clamp(fraction, 0.0f, 1.0f);
     if (filled > 1.0f)
-        draw->AddRectFilled(min, {min.x + std::max(filled, height), max.y}, colors::kAccent, height * 0.5f);
+        draw->AddRectFilled(min, {min.x + std::max(filled, height), max.y}, colors::kAccent, 0.0f);
     const ImVec2 size = ImGui::CalcTextSize(overlay.c_str());
     draw->AddText({min.x + (width - size.x) * 0.5f, min.y + (height - size.y) * 0.5f}, colors::kText,
                   overlay.c_str());
@@ -666,7 +681,7 @@ void hints(std::initializer_list<Hint> list) {
             const float size = font() * 1.15f;
             for (int i = 0; i < 2; ++i) {
                 const ImVec2 min{x, at.y + (font() - size) * 0.5f};
-                draw->AddRect(min, {min.x + size, min.y + size}, colors::kTextDim, size * 0.3f, 0, px(1.5f));
+                draw->AddRect(min, {min.x + size, min.y + size}, colors::kTextDim, 0.0f, 0, px(1.5f));
                 draw_triangle(draw, {min.x + size * 0.5f, min.y + size * 0.5f}, size * 0.4f, i == 1, colors::kText);
                 x += size + gap;
             }

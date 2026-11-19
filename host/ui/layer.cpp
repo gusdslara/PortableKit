@@ -5,6 +5,7 @@
 
 #include "ui/input_script.hpp"
 #include "ui/widgets.hpp"
+#include "ui/sizing.hpp"
 
 #include "gpu/vulkan_renderer.hpp"
 #include "input/bindings.hpp"
@@ -318,7 +319,8 @@ void Layer::apply_theme() {
     const ImGuiIO &io = ImGui::GetIO();
     // About 27 px on a Steam Deck's 800 lines, 18 px in the default 544-line
     // window, growing with larger windows.
-    const float size = std::clamp(std::round(io.DisplaySize.y * 0.034f), 16.0f, 72.0f);
+    const float size = interface_font_size(io.DisplaySize.y, SDL_GetWindowDisplayScale(renderer_->window()),
+                                           settings::current().compact_interface);
     if (size == font_size_) return;
     font_size_ = size;
     ImGui::GetStyle() = make_style(scale(), font_size_);

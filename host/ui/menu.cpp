@@ -668,7 +668,7 @@ bool text_row(const char *id, const char *label, std::string &value, std::size_t
     // it is drawn, so last frame's state is used.
     if (field.focused)
         draw->AddRectFilled(start, {start.x + width, start.y + row_height}, colors::kRowFocus,
-                            std::round(6.0f * Layer::get().scale()));
+                            0.0f);
     draw->AddText({start.x + std::round(16.0f * Layer::get().scale()),
                    start.y + (row_height - Layer::get().font_size()) * 0.5f},
                   o.disabled ? colors::kTextDisabled : colors::kText, label);
@@ -1556,6 +1556,15 @@ void Menu::system() {
     if (button_row("Quit game", {false, {}, std::string("Close ") + portablekit::game().project_name + ". Progress since your last save is lost."},
                    colors::kDanger))
         confirm_ = Confirm::Quit;
+
+    section("Interface");
+    auto &settings = settings::current();
+    if (toggle_row("Compact interface", settings.compact_interface,
+                   options_for("ui.compact_interface", "Smaller menus and text, sized for your display's DPI. "
+                                                        "Applies immediately. Turn off for larger controls."))) {
+        settings.compact_interface = !settings.compact_interface;
+        settings::save();
+    }
 
     section("Saves");
     save_rows();

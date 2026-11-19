@@ -437,6 +437,7 @@ const std::vector<Field> &fields() {
          [](const Settings &s) { return std::string(s.menu_pause_multiplayer ? "1" : "0"); },
          [](Settings &s, const char *t) { s.menu_pause_multiplayer = variable_flag(t); }},
         BOOL_FIELD("ui.menu_on_focus_loss", menu_on_focus_loss),
+        BOOL_FIELD("ui.compact_interface", compact_interface),
         {"network.recent", nullptr,
          [](Settings &s, const std::string &t) {
              s.adhoc_recent.clear();

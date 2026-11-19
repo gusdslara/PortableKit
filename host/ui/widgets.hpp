@@ -10,22 +10,22 @@
 // window, and every control works with a gamepad, a keyboard and a mouse.
 namespace portablekit::ui {
 
-// Colours from the project's logo: dark brown, bronze and gold.
+// High-contrast monochrome panels with red selection accents.
 namespace colors {
-inline constexpr ImU32 kBackdrop = IM_COL32(12, 8, 5, 170);
-inline constexpr ImU32 kPanel = IM_COL32(30, 21, 15, 246);
-inline constexpr ImU32 kPanelEdge = IM_COL32(143, 93, 36, 255);
-inline constexpr ImU32 kRow = IM_COL32(255, 240, 210, 10);
-inline constexpr ImU32 kRowHover = IM_COL32(233, 199, 122, 28);
-inline constexpr ImU32 kRowFocus = IM_COL32(217, 166, 75, 64);
-inline constexpr ImU32 kAccent = IM_COL32(217, 166, 75, 255);
-inline constexpr ImU32 kAccentBright = IM_COL32(251, 230, 166, 255);
-inline constexpr ImU32 kText = IM_COL32(246, 220, 174, 255);
-inline constexpr ImU32 kTextDim = IM_COL32(179, 154, 124, 255);
-inline constexpr ImU32 kTextDisabled = IM_COL32(120, 103, 86, 255);
-inline constexpr ImU32 kDanger = IM_COL32(214, 102, 76, 255);
-inline constexpr ImU32 kGood = IM_COL32(150, 196, 120, 255);
-inline constexpr ImU32 kTrack = IM_COL32(255, 240, 210, 36);
+inline constexpr ImU32 kBackdrop = IM_COL32(0, 0, 0, 190);
+inline constexpr ImU32 kPanel = IM_COL32(0, 0, 0, 255);
+inline constexpr ImU32 kPanelEdge = IM_COL32(100, 100, 100, 255);
+inline constexpr ImU32 kRow = IM_COL32(255, 255, 255, 10);
+inline constexpr ImU32 kRowHover = IM_COL32(255, 255, 255, 24);
+inline constexpr ImU32 kRowFocus = IM_COL32(200, 30, 40, 65);
+inline constexpr ImU32 kAccent = IM_COL32(220, 40, 50, 255);
+inline constexpr ImU32 kAccentBright = IM_COL32(255, 80, 85, 255);
+inline constexpr ImU32 kText = IM_COL32(255, 255, 255, 255);
+inline constexpr ImU32 kTextDim = IM_COL32(190, 190, 190, 255);
+inline constexpr ImU32 kTextDisabled = IM_COL32(130, 130, 130, 255);
+inline constexpr ImU32 kDanger = kAccentBright;
+inline constexpr ImU32 kGood = kText;
+inline constexpr ImU32 kTrack = IM_COL32(255, 255, 255, 48);
 } // namespace colors
 
 ImGuiStyle make_style(float scale, float font_size);

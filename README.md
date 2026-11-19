@@ -28,6 +28,14 @@ screenshot. Scripted `.bmp` captures keep their existing format.
 | Networking | Ad hoc multiplayer: matchmaking, a built-in host server, and discovery on a LAN |
 | Interface | Settings menu, on-screen keyboard, and the installer that reads the player's own disc image |
 
+**System > Interface > Compact interface** uses smaller menus and text,
+scaled for the display's DPI. It applies immediately and is saved as
+`ui.compact_interface=1`. The default larger layout remains available for
+touch screens and controller use.
+
+The interface uses black panels, white text, red selection accents and square
+controls across settings, setup, file browsing and text entry.
+
 A game is a **profile** on top of all of this: its identity, what it needs from the system, and anything specific to it.
 
 ## Ports built on PortableKit
