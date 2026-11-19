@@ -8,11 +8,10 @@
 // them, so a library only ever matches the build it was produced with. The ABI
 // version below guards the metadata layout; nothing else is checked.
 
-#include <cstdint>
+#include "psprecomp/corpus_abi.hpp"
 
-namespace psprecomp {
-class CorpusRuntime;
-}
+#include <cstddef>
+#include <cstdint>
 
 namespace portablekit {
 
@@ -38,6 +37,23 @@ struct OverlayModuleInfo {
     const char *name;
 };
 
+// Function templates shared by every overlay of the program (psp_recomp
+// --templates): one library holds them all, sorted by id, and an overlay
+// built from templates resolves the ids it uses against that table when the
+// host binds it, before anything is registered. A template is one function's
+// code for every place it is loaded: K[0] is the address an instance starts
+// at, K[1], K[2] ... the values of its relocated words. (Declared here, not in
+// psprecomp/corpus_abi.hpp, which every generated unit includes.)
+using TemplateFunction = void (*)(psprecomp::CorpusRuntime &, psprecomp::AllegrexContext &, const std::uint32_t *);
+struct TemplateEntry {
+    std::uint64_t id;
+    TemplateFunction function;
+};
+struct TemplateTable {
+    std::size_t count;
+    const TemplateEntry *entries;
+};
+
 } // namespace portablekit
 
 // Only the library defines these; the host resolves them by name and uses the
@@ -55,4 +71,10 @@ struct OverlayModuleInfo {
 extern "C" {
 PORTABLEKIT_OVERLAY_EXPORT const portablekit::OverlayModuleInfo *portablekit_overlay_info();
 PORTABLEKIT_OVERLAY_EXPORT void portablekit_register_overlay(psprecomp::CorpusRuntime &runtime);
+// The template library's one entry point.
+PORTABLEKIT_OVERLAY_EXPORT const portablekit::TemplateTable *portablekit_template_table();
+// An overlay built from templates: resolves its ids against the table (null
+// when the program has no template library) and returns how many it lacks.
+// Functions whose template is missing are not registered.
+PORTABLEKIT_OVERLAY_EXPORT std::size_t portablekit_bind_templates(const portablekit::TemplateTable *table);
 }

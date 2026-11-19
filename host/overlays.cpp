@@ -41,7 +41,14 @@ struct OverlayCorpus {
     std::uint32_t code_size{};
     std::uint64_t hash{};
     decltype(&portablekit_register_overlay) install{};
+    decltype(&portablekit_bind_templates) bind{};  // overlays built from templates
 };
+
+// The template library's table, if the program has one.
+const TemplateTable *&template_table() {
+    static const TemplateTable *table = nullptr;
+    return table;
+}
 
 std::vector<OverlayCorpus> &overlay_corpora() {
     static std::vector<OverlayCorpus> corpora;
@@ -197,6 +204,13 @@ void load_overlay_library(const std::filesystem::path &path) {
         std::cerr << "[overlay] cannot load " << path.filename().string() << ": " << library_error() << "\n";
         return;
     }
+    if (const auto table_of = reinterpret_cast<decltype(&portablekit_template_table)>(
+            library_symbol(handle, "portablekit_template_table"))) {
+        template_table() = table_of();
+        std::cout << "[overlay] " << (template_table() ? template_table()->count : 0u) << " function templates in "
+                  << path.filename().string() << "\n";
+        return;
+    }
     auto info_of = reinterpret_cast<decltype(&portablekit_overlay_info)>(
         library_symbol(handle, "portablekit_overlay_info"));
     auto install = reinterpret_cast<decltype(&portablekit_register_overlay)>(
@@ -219,8 +233,9 @@ void load_overlay_library(const std::filesystem::path &path) {
         std::cerr << "[overlay] " << path.filename().string() << " was built for a different host\n";
         return;
     }
-    overlay_corpora().push_back(
-        OverlayCorpus{info->name, info->base, info->size, info->code_size, info->hash, install});
+    overlay_corpora().push_back(OverlayCorpus{info->name, info->base, info->size, info->code_size, info->hash, install,
+                                              reinterpret_cast<decltype(&portablekit_bind_templates)>(
+                                                  library_symbol(handle, "portablekit_bind_templates"))});
 }
 
 void load_overlay_libraries() {
@@ -237,6 +252,12 @@ void load_overlay_libraries() {
     }
     std::sort(paths.begin(), paths.end());
     for (const std::filesystem::path &path : paths) load_overlay_library(path);
+    // Overlays built from templates find theirs before any is installed.
+    std::size_t missing = 0u;
+    for (const OverlayCorpus &corpus : overlay_corpora())
+        if (corpus.bind != nullptr) missing += corpus.bind(template_table());
+    if (missing != 0u)
+        std::cerr << "[overlay] " << missing << " function templates missing; their functions are not recompiled\n";
     std::cout << "Overlay corpora: " << overlay_corpora().size() << " from " << directory.string() << "\n";
 }
 

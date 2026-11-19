@@ -53,6 +53,30 @@ or host rebuild is needed to link them. Editing the host therefore does not
 relink every overlay on Windows or macOS. Older generated code that directly
 calls `Runtime` must be regenerated for the current corpus ABI.
 
+#### Function templates
+
+A game that loads the same code at many places (stage modules that each carry
+the same actors and libraries, at different offsets) can share it.
+`psp_recomp <module.elf> --auto <dir> <base> --prefix <prefix> --templates
+<relocs>` takes the words of the module that change when it or what it links
+to moves (one offset from the base a line, hex) and writes each function,
+from one analysis seed to the next, once as a template: its own addresses are
+`K[0]` plus an offset, the address part of each relocated word `K[n]`. A hash
+of the template's text names it (`generated_t<id>.cpp`), so a function with
+the same code anywhere, in any module, any release or any game built on the
+same engine, has the same template. The module's own library keeps only a
+table per function and a thunk the runtime registers at each of its words;
+without `--templates` the output is unchanged.
+
+The port pools the templates of all its overlays in one directory with a
+`table.cpp` listing them by id (`host/overlay_module.hpp`) and passes it to
+`portablekit_add_game(... TEMPLATE_DIR <dir>)`, which builds it into one
+`templates` library beside the overlays. The host loads it with them and binds
+each overlay to it before installing anything; a function whose template is
+missing is left unregistered. On *Metal Gear Solid: Portable Ops* NA 1.02,
+162,296 stage functions are 7,217 templates: the overlay directory went from
+684 MB to 97 MB, with the same guest time in a stage within run-to-run noise.
+
 ### Where the time goes
 
 Measured on an Apple M1 with 8 GB, from a fresh clone with an empty compiler cache:

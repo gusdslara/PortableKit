@@ -265,7 +265,9 @@ function(portablekit_add_game target)
     #                   defines psprecomp::register_generated_functions().
     #   HOST_MAIN_NAME  compile host/main.cpp's main() under this name, so the
     #                   program's own main() can call it.
-    cmake_parse_arguments(GAME "EXTERNAL_KEYS;NO_CORPUS" "PROFILE_DIR;HOST_MAIN_NAME" "SOURCES" ${ARGN})
+    #   TEMPLATE_DIR    function templates the overlays share (psp_recomp
+    #                   --templates), built into one library beside them.
+    cmake_parse_arguments(GAME "EXTERNAL_KEYS;NO_CORPUS" "PROFILE_DIR;HOST_MAIN_NAME;TEMPLATE_DIR" "SOURCES" ${ARGN})
     if(NOT GAME_PROFILE_DIR)
         set(GAME_PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
@@ -598,6 +600,46 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
     if(overlay_count GREATER 0)
         message(STATUS "${target}: ${overlay_count} overlay librar(ies) in ${PORTABLEKIT_OVERLAY_DIR}")
     endif()
+    if(GAME_TEMPLATE_DIR)
+        _portablekit_add_templates("${GAME_TEMPLATE_DIR}" "${PORTABLEKIT_OVERLAY_DIR}")
+    endif()
+endfunction()
+
+# The function templates of every overlay (psp_recomp --templates): their
+# sources and table.cpp, which lists them, become one library in the overlay
+# directory. The host loads it with the overlays and binds them to it.
+function(_portablekit_add_templates template_dir output_dir)
+    file(GLOB sources CONFIGURE_DEPENDS "${template_dir}/*.cpp")
+    if(NOT EXISTS "${template_dir}/table.cpp")
+        return()
+    endif()
+    set(target portablekit_templates)
+    add_library(${target} MODULE ${sources})
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    _portablekit_inherit_settings(${target})
+    target_include_directories(${target} PRIVATE "${PORTABLEKIT_ROOT}/host" "${PORTABLEKIT_ROOT}/include")
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /O${PSPRECOMP_OVERLAY_OPT_LEVEL} /Ob0 /bigobj)
+    else()
+        target_compile_options(${target} PRIVATE -O${PSPRECOMP_OVERLAY_OPT_LEVEL} -g0)
+    endif()
+    if(PORTABLEKIT_RELEASE_LINK_OPTIONS)
+        target_link_options(${target} PRIVATE ${PORTABLEKIT_RELEASE_LINK_OPTIONS})
+    endif()
+    set_target_properties(${target} PROPERTIES
+        JOB_POOL_COMPILE psprecomp_generated
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        PREFIX ""
+        SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        OUTPUT_NAME "templates"
+        LIBRARY_OUTPUT_DIRECTORY "${output_dir}")
+    if(PORTABLEKIT_ANDROID_APP)
+        # An APK only carries libraries named lib*.so; overlays are libovl*.
+        set_target_properties(${target} PROPERTIES PREFIX "lib" OUTPUT_NAME "ovl_templates")
+    endif()
+    list(LENGTH sources source_count)
+    message(STATUS "portablekit: function templates in ${source_count} source(s) from ${template_dir}")
 endfunction()
 
 function(_portablekit_add_overlay host_target meta_path output_dir)

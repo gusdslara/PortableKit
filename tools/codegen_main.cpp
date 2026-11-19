@@ -890,20 +890,21 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         const std::int32_t offset = static_cast<std::int16_t>(d.word & 0xFFFCu);
         const std::uint32_t scalar_register = ((d.word >> 16u) & 0x1Fu) | ((d.word & 3u) << 5u);
         out << "    ctx.set_vfpu_scalar_bits(" << scalar_register << "u, rt.memory().aot_load32("
-            << reg(d.rs) << " + static_cast<std::uint32_t>(" << offset << ")));\n";
+            << reg(d.rs) << " + static_cast<std::uint32_t>(" << (g_imm_override.empty() ? std::to_string(offset) : g_imm_override) << ")));\n";
         break;
     }
     case psprecomp::OpcodeKind::Svs: {
         const std::int32_t offset = static_cast<std::int16_t>(d.word & 0xFFFCu);
         const std::uint32_t scalar_register = ((d.word >> 16u) & 0x1Fu) | ((d.word & 3u) << 5u);
-        out << "    rt.memory().aot_store32(" << reg(d.rs) << " + static_cast<std::uint32_t>(" << offset
+        out << "    rt.memory().aot_store32(" << reg(d.rs) << " + static_cast<std::uint32_t>("
+            << (g_imm_override.empty() ? std::to_string(offset) : g_imm_override)
             << "), ctx.vfpu_scalar_bits(" << scalar_register << "u));\n";
         break;
     }
     case psprecomp::OpcodeKind::Lvq: {
         const std::int32_t offset = static_cast<std::int16_t>(d.word & 0xFFFCu);
         const std::uint32_t vector_register = ((d.word >> 16u) & 0x1Fu) | ((d.word & 1u) << 5u);
-        out << "    { const std::uint32_t vfpu_address = " << reg(d.rs) << " + static_cast<std::uint32_t>(" << offset << ");\n"
+        out << "    { const std::uint32_t vfpu_address = " << reg(d.rs) << " + static_cast<std::uint32_t>(" << (g_imm_override.empty() ? std::to_string(offset) : g_imm_override) << ");\n"
             << "      float vfpu_value[4]{\n"
             << "        std::bit_cast<float>(rt.memory().aot_load32(vfpu_address + 0u)),\n"
             << "        std::bit_cast<float>(rt.memory().aot_load32(vfpu_address + 4u)),\n"
@@ -916,7 +917,7 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         const std::int32_t offset = static_cast<std::int16_t>(d.word & 0xFFFCu);
         const std::uint32_t vector_register = ((d.word >> 16u) & 0x1Fu) | ((d.word & 1u) << 5u);
         out << "    { float vfpu_value[4]{}; ctx.read_vfpu_vector(vfpu_value, " << vector_register << "u, 4u);\n"
-            << "      const std::uint32_t vfpu_address = " << reg(d.rs) << " + static_cast<std::uint32_t>(" << offset << ");\n"
+            << "      const std::uint32_t vfpu_address = " << reg(d.rs) << " + static_cast<std::uint32_t>(" << (g_imm_override.empty() ? std::to_string(offset) : g_imm_override) << ");\n"
             << "      rt.memory().aot_store32(vfpu_address + 0u, std::bit_cast<std::uint32_t>(vfpu_value[0]));\n"
             << "      rt.memory().aot_store32(vfpu_address + 4u, std::bit_cast<std::uint32_t>(vfpu_value[1]));\n"
             << "      rt.memory().aot_store32(vfpu_address + 8u, std::bit_cast<std::uint32_t>(vfpu_value[2]));\n"
@@ -1068,7 +1069,7 @@ std::string emit_instruction(const psprecomp::DecodedInstruction &d, std::uint32
     switch (d.kind) {
     case K::Lui: case K::Ori: case K::Addiu: case K::Lw: case K::Lwl: case K::Lwr: case K::Sw: case K::Swl:
     case K::Swr: case K::Lh: case K::Lhu: case K::Sh: case K::Lb: case K::Lbu: case K::Sb: case K::Lwc1:
-    case K::Swc1:
+    case K::Swc1: case K::Lvs: case K::Svs: case K::Lvq: case K::Svq:
         break;
     default:
         throw TemplateRefused{};
@@ -1085,6 +1086,9 @@ std::uint32_t relocated_value(const psprecomp::DecodedInstruction &d, std::uint3
     if (d.kind == K::J || d.kind == K::Jal) return ((pc + 4u) & 0xF0000000u) | (d.target << 2u);
     if (d.kind == K::Lui) return static_cast<std::uint32_t>(static_cast<std::uint16_t>(d.immediate)) << 16u;
     if (d.kind == K::Ori) return static_cast<std::uint16_t>(d.immediate);
+    // VFPU loads and stores keep register bits in the immediate's low two.
+    if (d.kind == K::Lvs || d.kind == K::Svs || d.kind == K::Lvq || d.kind == K::Svq)
+        return static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(d.word & 0xFFFCu)));
     return static_cast<std::uint32_t>(static_cast<std::int32_t>(d.immediate));
 }
 
@@ -1946,14 +1950,16 @@ int generate_auto(const std::filesystem::path &elf_path,
 
 
 // --templates: an overlay as instances of function templates. Each function
-// (from one analysis seed to the next) is emitted in template mode; its text
-// names the template, t<hash>.cpp, written once however many functions (in
-// this module or, pooled, in others) have it. The module itself keeps only a
-// table per function, K: its address, then the value of each relocated word
-// (RELOCS: one offset from the load base a line, hex, the words that change
-// when the module or what it links to moves), and a two-line thunk the
-// runtime registers at each of its words. A function template mode cannot
-// write is emitted as plain code in the module.
+// (from one analysis seed to the next) is emitted in template mode; a hash of
+// its text names the template, generated_t<hash>.cpp, written once however
+// many functions have it. A port pools them for all its overlays into one
+// library with a table of them by id (host/overlay_module.hpp). The module
+// itself keeps a table per function, K: its address, then the value of each
+// relocated word (RELOCS: one offset from the load base a line, hex, the
+// words that change when the module or what it links to moves), and a thunk
+// the runtime registers at each of the function's words; the thunks reach the
+// templates through the ids the host binds before anything is registered. A
+// function template mode cannot write is emitted as plain code in the module.
 int generate_templates(const std::filesystem::path &elf_path, const std::filesystem::path &output_dir,
                        std::uint32_t load_base, const std::filesystem::path &relocs_path,
                        const std::vector<psprecomp::ExecutableRange> &extra_code_ranges) {
@@ -2050,42 +2056,70 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
         instances.push_back({start, end, name, std::move(k)});
     }
 
-    // The module: thunks, tables and registration.
-    std::ostringstream registry;
-    registry << "#include \"psprecomp/corpus_abi.hpp\"\n#include <atomic>\n#include <bit>\n#include <cmath>\n"
-                "#include <cstdint>\n#include <limits>\n\nnamespace psprecomp {\n";
-    std::set<std::string> declared;
+    // The module: the templates it uses by id, thunks, tables and registration.
+    std::map<std::string, std::size_t> template_index;
     for (const auto &instance : instances)
-        if (!instance.k.empty() && declared.insert(instance.function).second)
-            registry << "void " << instance.function
-                     << "_entry(CorpusRuntime &, AllegrexContext &, std::uint16_t, AotFastView &, const std::uint32_t *);\n";
+        if (!instance.k.empty()) template_index.emplace(instance.function, 0u);
+    {
+        std::size_t next_index = 0u;
+        for (auto &[name, index] : template_index) index = next_index++;
+    }
+    std::ostringstream registry;
+    registry << "#define PORTABLEKIT_OVERLAY_MODULE 1\n#include \"overlay_module.hpp\"\n"
+                "#include \"psprecomp/corpus_abi.hpp\"\n#include <algorithm>\n#include <atomic>\n#include <bit>\n"
+                "#include <cmath>\n#include <cstdint>\n#include <limits>\n\nnamespace psprecomp {\n";
+    const std::size_t template_count = std::max<std::size_t>(template_index.size(), 1u);
+    registry << "static portablekit::TemplateFunction g_templates[" << template_count << "];\n"
+             << "static const std::uint64_t kTemplateIds[" << template_count << "] = {";
+    for (const auto &[name, index] : template_index) registry << "0x" << name.substr(1) << "ull,";
+    registry << "};\n";
     registry << plain.str();
     for (std::size_t i = 0; i < instances.size(); ++i) {
         const auto &instance = instances[i];
         if (instance.k.empty()) continue;
         registry << "static const std::uint32_t k" << i << "[] = {";
         for (const auto value : instance.k) registry << psprecomp::hex32(value) << "u,";
-        registry << "};\nstatic void i" << i << "(CorpusRuntime &rt, AllegrexContext &ctx) { auto m = rt.memory().aot_fast_view(); "
-                 << instance.function << "_entry(rt, ctx, 0u, m, k" << i << "); }\n";
+        registry << "};\nstatic void i" << i << "(CorpusRuntime &rt, AllegrexContext &ctx) { g_templates["
+                 << template_index[instance.function] << "](rt, ctx, k" << i << "); }\n";
     }
     write_import_wrappers(registry, imports);
     registry << "const char *" << g_symbol_prefix << "_corpus_source_sha256() { return \""
              << psprecomp::sha256_file(elf_path) << "\"; }\n\n";
-    registry << "struct " << g_symbol_prefix << "_instance { std::uint32_t start, end; CorpusFunction function; };\n"
+    // template: the index in g_templates, or -1 for plain code.
+    registry << "struct " << g_symbol_prefix << "_instance { std::uint32_t start, end; CorpusFunction function; int "
+                "template_index; };\n"
              << "static const " << g_symbol_prefix << "_instance kInstances[] = {\n";
     for (std::size_t i = 0; i < instances.size(); ++i) {
         const auto &instance = instances[i];
         registry << "    {" << psprecomp::hex32(instance.start) << "u, " << psprecomp::hex32(instance.end) << "u, &"
-                 << (instance.k.empty() ? instance.function : "i" + std::to_string(i)) << "},\n";
+                 << (instance.k.empty() ? instance.function : "i" + std::to_string(i)) << ", "
+                 << (instance.k.empty() ? std::string("-1") : std::to_string(template_index[instance.function]))
+                 << "},\n";
     }
     registry << "};\n\nvoid register_" << g_symbol_prefix << "_functions(CorpusRuntime &runtime) {\n"
-             << "    for (const auto &instance : kInstances)\n"
+             << "    for (const auto &instance : kInstances) {\n"
+             << "        if (instance.template_index >= 0 && g_templates[instance.template_index] == nullptr) continue;\n"
              << "        for (std::uint32_t address = instance.start; address < instance.end; address += 4u)\n"
-             << "            runtime.register_function(address, instance.function, \"recomp_unit_template\");\n";
+             << "            runtime.register_function(address, instance.function, \"recomp_unit_template\");\n"
+             << "    }\n";
     for (std::size_t i = 0; i < imports.size(); ++i)
         registry << "    runtime.register_function(" << psprecomp::hex32(imports[i].stub_address) << "u, &import_" << i
                  << ", \"" << cpp_escape(imports[i].library) << "::" << psprecomp::hex32(imports[i].nid) << "\");\n";
-    registry << "}\n} // namespace psprecomp\n";
+    registry << "}\n} // namespace psprecomp\n\n"
+             << "std::size_t portablekit_bind_templates(const portablekit::TemplateTable *table) {\n"
+             << "    std::size_t missing = 0u;\n"
+             << "    for (std::size_t i = 0; i < " << template_index.size() << "u; ++i) {\n"
+             << "        psprecomp::g_templates[i] = nullptr;\n"
+             << "        if (table != nullptr) {\n"
+             << "            const auto *end = table->entries + table->count;\n"
+             << "            const auto *found = std::lower_bound(table->entries, end, psprecomp::kTemplateIds[i],\n"
+             << "                [](const portablekit::TemplateEntry &entry, std::uint64_t id) { return entry.id < id; });\n"
+             << "            if (found != end && found->id == psprecomp::kTemplateIds[i]) psprecomp::g_templates[i] = found->function;\n"
+             << "        }\n"
+             << "        missing += psprecomp::g_templates[i] == nullptr ? 1u : 0u;\n"
+             << "    }\n"
+             << "    return missing;\n"
+             << "}\n";
     (void)write_text_if_changed(output_dir / (g_symbol_prefix + "_registry.cpp"), registry.str());
 
     std::size_t templated = 0u;
