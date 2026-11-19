@@ -55,6 +55,8 @@
 #include <utility>
 #include <set>
 #include <thread>
+#include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace portablekit::gpu {
@@ -7910,6 +7912,19 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         const char *text = portablekit::env("TRACE_INTERPOLATION");
         return text != nullptr && std::strcmp(text, "unpaired") == 0;
     }();
+    // <prefix>_TRACE_THROUGH=N: the 2D draws of the first N frame pairs whose
+    // interface moved: each frame's through-mode groups with what the blend
+    // did to them (m moved, = paired and still, h held, u left alone), and
+    // its orthographic draws, which are not blended.
+    static const std::uint32_t trace_through = [] {
+        const char *text = portablekit::env("TRACE_THROUGH");
+        return text != nullptr ? static_cast<std::uint32_t>(std::strtoul(text, nullptr, 10)) : 0u;
+    }();
+    static std::uint32_t traced_pairs = 0u;
+    static std::int64_t traced_moment = -1;
+    const bool tracing_through = trace_through != 0u && traced_pairs < trace_through && t > 0.0f &&
+                                 static_cast<std::int64_t>(newer.moment_us) != traced_moment;
+    std::vector<char> through_did(tracing_through ? base.groups.size() : 0u, 0);
 
     const auto emit = [&](const ReplayGroup &drawn, const DrawState &state, VkDeviceSize vertex_base) {
         if (!known || std::memcmp(&state.viewport, &set.viewport, sizeof(VkViewport)) != 0)
@@ -8022,10 +8037,11 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     // state and size, in drawing order, when both frames have as many of
     // those. A count that differs (a glyph more, a marker gone) pairs none
     // of them: which is which cannot be told. Carried on (`ahead`), the
-    // sprites go on past the newer frame like everything else; held there
-    // instead, the interface stood still for the carried part of each frame
-    // and caught up in the rest. <prefix>_INTERPOLATION_NO_THROUGH_CARRY
-    // holds them as the newer frame drew them.
+    // sprites go on past the newer frame as a pose does, at most
+    // <prefix>_INTERPOLATION_POSE_LEAD_MS; held there instead, the interface
+    // stood still for the carried part of each frame and caught up in the
+    // rest. <prefix>_INTERPOLATION_NO_THROUGH_CARRY holds them as the newer
+    // frame drew them.
     static const bool no_through_carry = portablekit::env("INTERPOLATION_NO_THROUGH_CARRY") != nullptr;
     std::vector<std::uint32_t> through_mate;
     if (cut_thresholds.through && t > 0.0f && !(ahead && no_through_carry)) {
@@ -8061,15 +8077,70 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         };
         const auto from = keyed(base), to = keyed(other);
         through_mate.assign(base.groups.size(), kNone);
+        // Where a group's sprites are: the middle of its vertices.
+        const auto centre = [](const FrameRecord &frame, std::uint32_t group) {
+            const ReplayGroup &drawn = frame.groups[group];
+            float x = 0.0f, y = 0.0f;
+            for (std::uint32_t v = 0; v < drawn.vertex_count; ++v) {
+                x += frame.skinned[drawn.skinned + v].x;
+                y += frame.skinned[drawn.skinned + v].y;
+            }
+            const float n = static_cast<float>(std::max(drawn.vertex_count, 1u));
+            return std::pair{x / n, y / n};
+        };
+        // Sprites alike in everything (glyphs of a line of text, radar dots,
+        // an icon drawn twice) pair by how they moved, not in drawing order,
+        // and as many as can when the counts differ: an order that changed
+        // swapped them, and a letter scrolled into or out of a list left every
+        // glyph of that letter unpaired, standing still while the list moved.
+        // Text moves as a whole, so the motion most candidate pairs share is
+        // the true one (a list's scroll, a still interface's none); a glyph
+        // paired by distance alone took the same letter of the next line when
+        // that was nearer, and slid sideways while the rest scrolled. Within
+        // max_through_step; between equally common motions, the nearest.
+        struct Candidate {
+            std::int32_t key;  // the motion, in whole pixels, for the vote
+            float distance;
+            std::uint32_t from, to;  // indices into `from` and `to`
+        };
+        std::vector<Candidate> candidates;
+        std::vector<std::pair<std::size_t, std::size_t>> buckets;  // [a, a_end) and [b, b_end), packed
+        const float step = cut_thresholds.max_through_step;
+        const auto motion_key = [](float dx, float dy) {
+            return static_cast<std::int32_t>(std::lround(dx) + 1024) * 4096 + static_cast<std::int32_t>(std::lround(dy) + 1024);
+        };
         for (std::size_t a = 0u, b = 0u; a < from.size();) {
             std::size_t a_end = a, b_end = b;
             while (a_end < from.size() && from[a_end].first == from[a].first) ++a_end;
             while (b < to.size() && to[b].first < from[a].first) ++b;
             for (b_end = b; b_end < to.size() && to[b_end].first == from[a].first;) ++b_end;
-            if (a_end - a == b_end - b)
+            if ((a_end - a) * (b_end - b) <= 4096u)
+                for (std::size_t i = a; i < a_end; ++i) {
+                    const auto [ax, ay] = centre(base, from[i].second);
+                    for (std::size_t j = b; j < b_end; ++j) {
+                        const auto [bx, by] = centre(other, to[j].second);
+                        const float d = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
+                        if (d <= step * step)
+                            candidates.push_back({motion_key(bx - ax, by - ay), d, static_cast<std::uint32_t>(i),
+                                                  static_cast<std::uint32_t>(j)});
+                    }
+                }
+            else if (a_end - a == b_end - b)
                 for (std::size_t i = 0u; i < a_end - a; ++i) through_mate[from[a + i].second] = to[b + i].second;
             a = a_end;
             b = b_end;
+        }
+        std::unordered_map<std::int32_t, std::uint32_t> votes;
+        for (const Candidate &candidate : candidates) ++votes[candidate.key];
+        std::sort(candidates.begin(), candidates.end(), [&votes](const Candidate &x, const Candidate &y) {
+            const std::uint32_t vx = votes[x.key], vy = votes[y.key];
+            return vx != vy ? vx > vy : x.distance < y.distance;
+        });
+        std::vector<char> from_taken(from.size(), 0), to_taken(to.size(), 0);
+        for (const Candidate &candidate : candidates) {
+            if (from_taken[candidate.from] || to_taken[candidate.to]) continue;
+            from_taken[candidate.from] = to_taken[candidate.to] = 1;
+            through_mate[from[candidate.from].second] = to[candidate.to].second;
         }
     }
 
@@ -8289,12 +8360,16 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             const VkDeviceSize at = (scratch_at + 15u) & ~VkDeviceSize{15u};
             const VkDeviceSize bytes = static_cast<VkDeviceSize>(drawn.vertex_count) * sizeof(GpuVertex);
             if (!same) ++through_held;
+            if (tracing_through) through_did[index] = same ? (moved ? 'm' : '=') : 'h';
             if (same && moved && at + bytes <= scratch_end) {
                 auto *out = reinterpret_cast<GpuVertex *>(mapped + at);
                 for (std::uint32_t v = 0; v < drawn.vertex_count; ++v) {
+                    // Carried on past the newer frame no further than a pose
+                    // is (pose_s): a sprite that stops or turns there was
+                    // drawn past where it stopped, then snapped back.
                     GpuVertex blended = a[v];
-                    blended.x += (b[v].x - blended.x) * s;
-                    blended.y += (b[v].y - blended.y) * s;
+                    blended.x += (b[v].x - blended.x) * pose_s;
+                    blended.y += (b[v].y - blended.y) * pose_s;
                     // A fade is the vertex colour's alpha stepping each frame;
                     // carried on, it would step past the range.
                     if (a[v].color != b[v].color) {
@@ -8302,7 +8377,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                         for (std::uint32_t shift = 0u; shift < 32u; shift += 8u) {
                             const float from = static_cast<float>((a[v].color >> shift) & 0xFFu);
                             const float to = static_cast<float>((b[v].color >> shift) & 0xFFu);
-                            color |= static_cast<std::uint32_t>(std::clamp(std::lround(from + (to - from) * s), 0L, 255L))
+                            color |= static_cast<std::uint32_t>(std::clamp(std::lround(from + (to - from) * pose_s), 0L, 255L))
                                      << shift;
                         }
                         blended.color = color;
@@ -8315,12 +8390,65 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             }
         }
         if (index < through_mate.size() && through_mate[index] == kNone && drawn.skinned != kNone &&
-            base.summaries[drawn.first_draw].through)
+                   base.summaries[drawn.first_draw].through) {
             ++through_unpaired;
+            if (tracing_through) through_did[index] = 'u';
+        }
         emit(drawn, state, vertex_base);
     }
     bring_newer(newer.groups.size());
     vkCmdEndRenderPass(commands);
+    if (tracing_through && through_moved + through_unpaired + through_held != 0u) {
+        traced_moment = static_cast<std::int64_t>(newer.moment_us);
+        ++traced_pairs;
+        const auto centre = [](const FrameRecord &frame, const ReplayGroup &drawn) {
+            float x = 0.0f, y = 0.0f;
+            for (std::uint32_t v = 0; v < drawn.vertex_count && drawn.skinned != kNone; ++v) {
+                x += frame.skinned[drawn.skinned + v].x;
+                y += frame.skinned[drawn.skinned + v].y;
+            }
+            const float n = static_cast<float>(std::max(drawn.vertex_count, 1u));
+            return std::pair{x / n, y / n};
+        };
+        // The frame drawn (the older, or past the newer frame the newer) is
+        // "base"; its partners are in "other".
+        std::printf("[through] pair %u at t %.2f: base (%s) %zu groups, other %zu\n", traced_pairs, static_cast<double>(t),
+                    ahead ? "newer" : "older", base.groups.size(), other.groups.size());
+        for (const FrameRecord *frame : {&base, &other}) {
+            const bool older_frame = frame == &base;
+            for (std::size_t i = 0; i < frame->groups.size(); ++i) {
+                const ReplayGroup &drawn = frame->groups[i];
+                if (drawn.target != frame->displayed) continue;
+                const interpolation::DrawSummary &summary = frame->summaries[drawn.first_draw];
+                if (summary.through && drawn.skinned != kNone) {
+                    const auto [x, y] = centre(*frame, drawn);
+                    const GpuVertex &first = frame->skinned[drawn.skinned];
+                    if (older_frame) {
+                        const std::uint32_t mate = i < through_mate.size() ? through_mate[i] : kNone;
+                        std::printf("[through]  base g%zu %c n%u tex %08x uv %.0f,%.0f at %.1f,%.1f", i,
+                                    through_did[i] ? through_did[i] : '-', drawn.vertex_count, summary.texture_address,
+                                    static_cast<double>(first.u), static_cast<double>(first.v), static_cast<double>(x),
+                                    static_cast<double>(y));
+                        if (mate != kNone) {
+                            const auto [mx, my] = centre(other, other.groups[mate]);
+                            std::printf(" -> g%u at %.1f,%.1f", mate, static_cast<double>(mx), static_cast<double>(my));
+                        }
+                        std::printf("\n");
+                    } else {
+                        std::printf("[through]  other g%zu n%u tex %08x uv %.0f,%.0f at %.1f,%.1f\n", i, drawn.vertex_count,
+                                    summary.texture_address, static_cast<double>(first.u), static_cast<double>(first.v),
+                                    static_cast<double>(x), static_cast<double>(y));
+                    }
+                } else if (summary.transformed && !summary.eligible) {
+                    std::printf("[through]  %s ortho g%zu count %u tex %08x vtx %08x world %.1f,%.1f,%.1f\n",
+                                older_frame ? "base" : "other", i, summary.count, summary.texture_address,
+                                summary.vertex_address, static_cast<double>(summary.world[12]),
+                                static_cast<double>(summary.world[13]), static_cast<double>(summary.world[14]));
+                }
+            }
+        }
+        std::fflush(stdout);
+    }
     interpolation_stats.groups += replayed;
     interpolation_stats.flipbook_steps += flipbook_steps;
     interpolation_stats.through_moved += through_moved;
