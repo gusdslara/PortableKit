@@ -677,6 +677,20 @@ void adaptive_frame() {
 }
 
 int main() {
+    // Repeated glyphs scroll past the previous positions of their neighbors.
+    // The stationary copy of the same text in another panel has its own motion.
+    const std::vector<Sprite> text = {{1, 7, 0, 0}, {2, 7, 8, 0}, {2, 7, 16, 0},
+                                      {3, 7, 0, 80}, {2, 7, 8, 80}};
+    const std::vector<Sprite> scrolled = {{1, 7, 12, 0}, {2, 7, 20, 0}, {2, 7, 28, 0},
+                                          {2, 7, 36, 0}, {3, 7, 0, 80}, {2, 7, 8, 80}};
+    check(match_sprites(text, scrolled, 48) == std::vector<int>({0, 1, 2, 4, 5}),
+          "scrolling glyphs follow their own panel when another glyph enters");
+    check(match_sprites({{1, 7, 0, 0}, {1, 7, 20, 0}},
+                        {{1, 7, 20, 0}, {1, 7, 0, 0}}, 48) == std::vector<int>({1, 0}),
+          "reordered stationary copies stay in place");
+    check(match_sprites({{1, 7, 0, 0}}, {{1, 7, 47, 47}}, 48) == std::vector<int>({0}) &&
+          match_sprites({{1, 7, 0, 0}}, {{1, 7, 49, 0}}, 48) == std::vector<int>({-1}),
+          "diagonal sprite movement uses the same per-axis guard as vertex replay");
     blending();
     adaptive_frame();
     rigid();

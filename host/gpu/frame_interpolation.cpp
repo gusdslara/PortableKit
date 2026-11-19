@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <tuple>
 
 namespace portablekit::gpu::interpolation {
 namespace {
@@ -11,6 +13,70 @@ constexpr float kPi = 3.14159265358979f;
 float length3(const float *v) noexcept { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 
 } // namespace
+
+std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step) {
+    struct Bucket { std::vector<int> older, newer; };
+    std::map<std::uint64_t, Bucket> buckets;
+    for (int i = 0; i < static_cast<int>(older.size()); ++i) buckets[older[i].key].older.push_back(i);
+    for (int i = 0; i < static_cast<int>(newer.size()); ++i) buckets[newer[i].key].newer.push_back(i);
+    std::vector<int> mates(older.size(), -1);
+    std::map<std::uint32_t, std::vector<int>> anchors;
+    for (const auto &[key, bucket] : buckets) {
+        const auto &a = bucket.older, &b = bucket.newer;
+        if (a.empty() || a.size() != b.size()) continue;
+        // A stable run of glyphs can scroll farther than their spacing.
+        // Preserve draw order when all instances agree on the translation.
+        const float dx = newer[b.front()].x - older[a.front()].x;
+        const float dy = newer[b.front()].y - older[a.front()].y;
+        bool agree = true;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            const float x = newer[b[k]].x - older[a[k]].x, y = newer[b[k]].y - older[a[k]].y;
+            agree &= std::abs(x) <= step && std::abs(y) <= step &&
+                     std::abs(x - dx) <= 1.0f && std::abs(y - dy) <= 1.0f;
+        }
+        if (!agree) continue;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            mates[a[k]] = b[k];
+            anchors[older[a[k]].texture].push_back(a[k]);
+        }
+    }
+    std::vector<bool> taken(newer.size());
+    for (const auto &[key, bucket] : buckets) {
+        const auto &a = bucket.older, &b = bucket.newer;
+        if (a.empty() || b.empty() || mates[a.front()] >= 0) continue;
+        // Dense particle batches without a coherent translation retain draw
+        // order when counts match. Bound the ambiguous all-pairs search.
+        if (a.size() > 4096 / b.size()) {
+            if (a.size() == b.size())
+                for (std::size_t k = 0; k < a.size(); ++k) mates[a[k]] = b[k];
+            continue;
+        }
+        std::vector<std::tuple<float, float, int, int>> candidates;
+        for (const int i : a) {
+            float dx = 0, dy = 0, nearest = step * step;
+            for (const int anchor : anchors[older[i].texture]) {
+                const float x = older[anchor].x - older[i].x, y = older[anchor].y - older[i].y;
+                const float distance = x * x + y * y;
+                if (distance >= nearest) continue;
+                nearest = distance;
+                dx = newer[mates[anchor]].x - older[anchor].x;
+                dy = newer[mates[anchor]].y - older[anchor].y;
+            }
+            for (const int j : b) {
+                const float x = newer[j].x - older[i].x, y = newer[j].y - older[i].y;
+                if (!(std::abs(x) <= step && std::abs(y) <= step)) continue;
+                candidates.emplace_back((x - dx) * (x - dx) + (y - dy) * (y - dy), x * x + y * y, i, j);
+            }
+        }
+        std::sort(candidates.begin(), candidates.end());
+        for (const auto &[error, distance, i, j] : candidates) {
+            if (mates[i] >= 0 || taken[j]) continue;
+            mates[i] = j;
+            taken[j] = true;
+        }
+    }
+    return mates;
+}
 
 DrawSummary summarize(const DrawCall &call) {
     DrawSummary draw{};

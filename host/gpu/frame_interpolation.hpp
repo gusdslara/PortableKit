@@ -16,6 +16,15 @@ namespace portablekit::gpu::interpolation {
 
 using Matrix = std::array<float, 16>;  // column-major, as in DrawCall
 
+// Screen-space draws in submission order. Equal keys have compatible state,
+// topology and atlas coordinates. The returned indices refer to these lists.
+struct Sprite {
+    std::uint64_t key;
+    std::uint32_t texture;
+    float x, y;
+};
+std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step);
+
 // What matching and blending need to know about one draw.
 struct DrawSummary {
     // Identity: the same object drawn in two frames reads the same vertices
@@ -162,11 +171,10 @@ struct CutThresholds {
     // Blend through-mode draws too: the interface is drawn in screen
     // coordinates, with no matrix to blend, so a sprite that moves is moved
     // by its vertices. A draw call is paired with the one of the other
-    // frame that has the same state, texture and size, when both frames
-    // have as many of those, the same texture coordinates at every vertex
-    // and no vertex further than `max_through_step` pixels (of the 480x272
-    // screen) away; anything else is shown as the frame drew it, so a new
-    // glyph does not slide in from where another one was. Off
+    // frame that has the same state, texture, size and texture coordinates.
+    // Nearby sprites on the same sheet help resolve repeated glyphs.
+    // Each vertex must stay within `max_through_step` pixels per axis on
+    // the 480x272 screen. Unmatched draws keep their recorded vertices. Off
     // (<prefix>_INTERPOLATION_NO_THROUGH turns it off where a game set it),
     // the interface is shown as each frame drew it.
     bool through{false};
