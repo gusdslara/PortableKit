@@ -267,7 +267,9 @@ function(portablekit_add_game target)
     #                   program's own main() can call it.
     #   TEMPLATE_DIR    function templates the overlays share (psp_recomp
     #                   --templates), built into one library beside them.
-    cmake_parse_arguments(GAME "EXTERNAL_KEYS;NO_CORPUS" "PROFILE_DIR;HOST_MAIN_NAME;TEMPLATE_DIR" "SOURCES" ${ARGN})
+    #   ENGINE_REGISTRY and ENGINE_TEMPLATE_DIR select a main --elf-templates
+    #                   registry and its pooled bodies in a shared library.
+    cmake_parse_arguments(GAME "EXTERNAL_KEYS;NO_CORPUS" "PROFILE_DIR;HOST_MAIN_NAME;TEMPLATE_DIR;ENGINE_REGISTRY;ENGINE_TEMPLATE_DIR" "SOURCES" ${ARGN})
     if(NOT GAME_PROFILE_DIR)
         set(GAME_PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
@@ -275,7 +277,14 @@ function(portablekit_add_game target)
     # The AOT corpus is derived from the player's own executable and is never
     # committed. Until the profile's generate step has produced it, link an
     # empty registry instead, so a checkout still builds and says so.
-    file(GLOB generated CONFIGURE_DEPENDS "${GAME_PROFILE_DIR}/generated/*.cpp")
+    if(GAME_ENGINE_REGISTRY OR GAME_ENGINE_TEMPLATE_DIR)
+        if(GAME_NO_CORPUS OR NOT EXISTS "${GAME_ENGINE_REGISTRY}" OR NOT EXISTS "${GAME_ENGINE_TEMPLATE_DIR}/table.cpp")
+            message(FATAL_ERROR "A templated main corpus requires its generated registry and pooled template table")
+        endif()
+        set(generated "${GAME_ENGINE_REGISTRY}")
+    else()
+        file(GLOB generated CONFIGURE_DEPENDS "${GAME_PROFILE_DIR}/generated/*.cpp")
+    endif()
     if(GAME_NO_CORPUS)
         set(generated)
     elseif(generated)
@@ -377,6 +386,9 @@ function(portablekit_add_game target)
     target_compile_features(${target}_generated PRIVATE cxx_std_20)
     target_include_directories(${target}_generated PRIVATE
         "${PORTABLEKIT_ROOT}/include" "${GAME_PROFILE_DIR}/generated")
+    if(GAME_ENGINE_REGISTRY)
+        target_include_directories(${target}_generated PRIVATE "${PORTABLEKIT_ROOT}/host")
+    endif()
     set_target_properties(${target}_generated PROPERTIES JOB_POOL_COMPILE psprecomp_generated)
     _portablekit_inherit_settings(${target}_generated)
     set(generated_objects $<TARGET_OBJECTS:${target}_generated>)
@@ -601,7 +613,14 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
         message(STATUS "${target}: ${overlay_count} overlay librar(ies) in ${PORTABLEKIT_OVERLAY_DIR}")
     endif()
     if(GAME_TEMPLATE_DIR)
-        _portablekit_add_templates("${GAME_TEMPLATE_DIR}" "${PORTABLEKIT_OVERLAY_DIR}")
+        _portablekit_add_templates(portablekit_templates MODULE "${GAME_TEMPLATE_DIR}"
+            "${PORTABLEKIT_OVERLAY_DIR}" "${PSPRECOMP_OVERLAY_OPT_LEVEL}")
+    endif()
+    if(GAME_ENGINE_REGISTRY)
+        _portablekit_add_templates(portablekit_engine_templates SHARED "${GAME_ENGINE_TEMPLATE_DIR}"
+            "${CMAKE_BINARY_DIR}/bin/lib" "${PSPRECOMP_GENERATED_OPT_LEVEL}")
+        target_compile_definitions(${target} PRIVATE PORTABLEKIT_ENGINE_TEMPLATES)
+        target_link_libraries(${target} PRIVATE portablekit_engine_templates)
     endif()
 endfunction()
 
@@ -618,20 +637,24 @@ endfunction()
 # The function templates of every overlay (psp_recomp --templates): their
 # sources and table.cpp, which lists them, become one library in the overlay
 # directory. The host loads it with the overlays and binds them to it.
-function(_portablekit_add_templates template_dir output_dir)
+function(_portablekit_add_templates target kind template_dir output_dir opt_level)
     file(GLOB sources CONFIGURE_DEPENDS "${template_dir}/*.cpp")
     if(NOT EXISTS "${template_dir}/table.cpp")
         return()
     endif()
-    set(target portablekit_templates)
-    add_library(${target} MODULE ${sources})
+    add_library(${target} ${kind} ${sources})
     target_compile_features(${target} PRIVATE cxx_std_20)
     _portablekit_inherit_settings(${target})
     target_include_directories(${target} PRIVATE "${PORTABLEKIT_ROOT}/host" "${PORTABLEKIT_ROOT}/include")
     if(MSVC)
-        target_compile_options(${target} PRIVATE /O${PSPRECOMP_OVERLAY_OPT_LEVEL} /Ob0 /bigobj)
+        if(opt_level STREQUAL "0")
+            set(opt_level d)
+        elseif(opt_level STREQUAL "3")
+            set(opt_level 2)
+        endif()
+        target_compile_options(${target} PRIVATE /O${opt_level} /Ob0 /bigobj)
     else()
-        target_compile_options(${target} PRIVATE -O${PSPRECOMP_OVERLAY_OPT_LEVEL} -g0)
+        target_compile_options(${target} PRIVATE -O${opt_level} -g0)
     endif()
     if(PORTABLEKIT_RELEASE_LINK_OPTIONS)
         target_link_options(${target} PRIVATE ${PORTABLEKIT_RELEASE_LINK_OPTIONS})
@@ -641,11 +664,16 @@ function(_portablekit_add_templates template_dir output_dir)
         JOB_POOL_COMPILE psprecomp_generated
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON
-        PREFIX ""
-        SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
-        OUTPUT_NAME "templates"
         LIBRARY_OUTPUT_DIRECTORY "${output_dir}")
-    if(PORTABLEKIT_ANDROID_APP)
+    if(kind STREQUAL "SHARED")
+        # The engine is linked at startup. Stage templates are discovered
+        # later via their own export of portablekit_template_table.
+        target_compile_definitions(${target} PRIVATE portablekit_template_table=portablekit_engine_template_table)
+        set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    else()
+        set_target_properties(${target} PROPERTIES PREFIX "" OUTPUT_NAME "templates" SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    endif()
+    if(PORTABLEKIT_ANDROID_APP AND kind STREQUAL "MODULE")
         # An APK only carries libraries named lib*.so; overlays are libovl*.
         set_target_properties(${target} PROPERTIES PREFIX "lib" OUTPUT_NAME "ovl_templates")
     endif()

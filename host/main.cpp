@@ -21,6 +21,10 @@
 #include "psprecomp/runtime.hpp"
 #include "psprecomp/sha256.hpp"
 
+#if defined(PORTABLEKIT_ENGINE_TEMPLATES)
+namespace psprecomp { const char *generated_corpus_source_sha256(); }
+#endif
+
 // A game's build generates it; the framework's host check has none.
 #if __has_include("portablekit_version.hpp")
 #include "portablekit_version.hpp"
@@ -405,6 +409,10 @@ int main(int argc, char **argv) {
         if (std::getenv("PSPRECOMP_NO_AOT") != nullptr) {
             std::cout << "PSPRECOMP_NO_AOT: recompiled code not registered; it runs under the interpreter.\n";
         } else if (known_executable && variant == nullptr) {
+#if defined(PORTABLEKIT_ENGINE_TEMPLATES)
+            if (sha256 != psprecomp::generated_corpus_source_sha256())
+                throw psprecomp::Error("Engine registry was generated from a different executable");
+#endif
             psprecomp::register_generated_functions(runtime);
         } else if (variant != nullptr) {
             // An edition's corpus is a library of its own (generated-variants/<key>/).

@@ -1974,7 +1974,9 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
     if (program.executable_ranges.empty()) throw psprecomp::Error("ELF has no executable ranges");
 
     std::set<std::uint32_t> relocated;
-    {
+    if (relocs_path.empty()) {
+        for (const auto &site : elf.relocation_sites(load_base)) relocated.insert(site.patch_address);
+    } else {
         std::ifstream in(relocs_path);
         if (!in) throw psprecomp::Error("Cannot open relocations: " + relocs_path.string());
         std::string line;
@@ -2073,10 +2075,16 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
     const std::size_t count = functions.size();
     const std::size_t slots = std::max<std::size_t>(count, 1u);
     const std::string index_type = count + 1u <= 0xFFFFu ? "std::uint16_t" : "std::uint32_t";
+    const bool main_corpus = g_symbol_prefix == "recomp";
     std::ostringstream registry;
-    registry << "#define PORTABLEKIT_OVERLAY_MODULE 1\n#include \"overlay_module.hpp\"\n"
+    registry << (main_corpus ? "#include <stdexcept>\n" : "#define PORTABLEKIT_OVERLAY_MODULE 1\n");
+    registry << "#include \"overlay_module.hpp\"\n"
                 "#include \"psprecomp/corpus_abi.hpp\"\n#include <algorithm>\n#include <atomic>\n#include <bit>\n"
-                "#include <cmath>\n#include <cstdint>\n#include <limits>\n\nnamespace psprecomp {\n";
+                "#include <cmath>\n#include <cstdint>\n#include <limits>\n";
+    if (main_corpus)
+        registry << "extern \"C\" const portablekit::TemplateTable *portablekit_engine_template_table();\n"
+                    "static std::size_t bind_engine_templates(const portablekit::TemplateTable *);\n";
+    registry << "\nnamespace psprecomp {\n";
     const std::size_t template_count = std::max<std::size_t>(template_index.size(), 1u);
     registry << "static portablekit::TemplateFunction g_templates[" << template_count << "];\n"
              << "static const std::uint64_t kTemplateIds[" << template_count << "] = {";
@@ -2127,10 +2135,14 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
              << "    g_templates[kTemplate[i]](rt, ctx, kK + kKOffset[i]);\n"
              << "}\n";
     write_import_wrappers(registry, imports);
-    registry << "const char *" << g_symbol_prefix << "_corpus_source_sha256() { return \""
+    const auto registry_prefix = main_corpus ? "generated" : g_symbol_prefix;
+    registry << "const char *" << registry_prefix << "_corpus_source_sha256() { return \""
              << psprecomp::sha256_file(elf_path) << "\"; }\n\n";
-    registry << "void register_" << g_symbol_prefix << "_functions(CorpusRuntime &runtime) {\n"
-             << "    for (std::uint32_t i = 0; i < " << count << "u; ++i) {\n"
+    registry << "void register_" << registry_prefix << "_functions(CorpusRuntime &runtime) {\n";
+    if (main_corpus)
+        registry << "    if (bind_engine_templates(portablekit_engine_template_table()))\n"
+                    "        throw std::runtime_error(\"Incomplete engine template library\");\n";
+    registry << "    for (std::uint32_t i = 0; i < " << count << "u; ++i) {\n"
              << "        if (g_templates[kTemplate[i]] == nullptr) continue;  // not in the template library\n"
              << "        for (std::uint32_t address = kStarts[i]; address < kEnds[i]; address += 4u)\n"
              << "            runtime.register_function(address, &dispatch, \"recomp_unit_template\");\n"
@@ -2145,7 +2157,8 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
         registry << "    runtime.register_function(" << psprecomp::hex32(imports[i].stub_address) << "u, &import_" << i
                  << ", \"" << cpp_escape(imports[i].library) << "::" << psprecomp::hex32(imports[i].nid) << "\");\n";
     registry << "}\n} // namespace psprecomp\n\n"
-             << "std::size_t portablekit_bind_templates(const portablekit::TemplateTable *table) {\n"
+             << (main_corpus ? "static std::size_t bind_engine_templates" : "std::size_t portablekit_bind_templates")
+             << "(const portablekit::TemplateTable *table) {\n"
              << "    std::size_t missing = 0u;\n"
              << "    for (std::size_t i = 0; i < " << template_index.size() << "u; ++i) {\n"
              << "        psprecomp::g_templates[i] = nullptr;\n"
@@ -2159,7 +2172,8 @@ int generate_templates(const std::filesystem::path &elf_path, const std::filesys
              << "    }\n"
              << "    return missing;\n"
              << "}\n";
-    (void)write_text_if_changed(output_dir / (g_symbol_prefix + "_registry.cpp"), registry.str());
+    const auto filename = main_corpus ? "generated_registry.cpp" : g_symbol_prefix + "_registry.cpp";
+    (void)write_text_if_changed(output_dir / filename, registry.str());
 
     std::size_t templated = 0u;
     for (const auto &instance : instances) templated += instance.k.empty() ? 0u : 1u;
@@ -2179,6 +2193,7 @@ int main(int argc, char **argv) {
             std::vector<std::string> positional;
             std::vector<psprecomp::ExecutableRange> extra_code;
             bool compact = false;
+            bool elf_templates = false;
             std::filesystem::path relocs;
             for (int i = 4; i < argc; ++i) {
                 const std::string_view option(argv[i]);
@@ -2195,6 +2210,10 @@ int main(int argc, char **argv) {
                 // Overlays only: emit function templates (generate_templates).
                 if (option == "--templates" && i + 1 < argc) {
                     relocs = argv[++i];
+                    continue;
+                }
+                if (option == "--elf-templates") {
+                    elf_templates = true;
                     continue;
                 }
                 // Code outside the executable sections, as START-END (end
@@ -2217,12 +2236,14 @@ int main(int argc, char **argv) {
                 : 0x4000u;
             if (positional.size() > 2u) {
                 std::cerr << "Usage: psp_recomp <ELF> --auto <generated_dir> [load_base_hex] [unit_span_bytes]"
-                          << " [--prefix <symbol_prefix>] [--code START-END ...] [--compact]\n";
+                          << " [--prefix <symbol_prefix>] [--code START-END ...] [--compact | --templates RELOCS | --elf-templates]\n";
                 return 2;
             }
             if (unit_span == 0u || (unit_span & 3u) != 0u) throw psprecomp::Error("unit_span_bytes must be non-zero and 4-byte aligned");
-            if (!relocs.empty()) {
-                if (g_symbol_prefix == "recomp") throw psprecomp::Error("--templates needs --prefix (overlays only)");
+            if (elf_templates || !relocs.empty()) {
+                if (elf_templates && (!relocs.empty() || compact))
+                    throw psprecomp::Error("--elf-templates cannot be combined with --templates or --compact");
+                if (!elf_templates && g_symbol_prefix == "recomp") throw psprecomp::Error("--templates needs --prefix (overlays only)");
                 return generate_templates(argv[1], argv[3], load_base, relocs, extra_code);
             }
             return generate_auto(argv[1], argv[3], load_base, unit_span, g_symbol_prefix == "recomp", extra_code, compact);
@@ -2231,7 +2252,7 @@ int main(int argc, char **argv) {
         std::cerr << "Usage:\n"
                   << "  psp_recomp <ELF> <functions.csv> <generated_manifest.cpp>\n"
                   << "  psp_recomp <ELF> --auto <generated_dir> [load_base_hex] [unit_span_bytes]"
-                  << " [--prefix <symbol_prefix>] [--code START-END ...] [--compact]\n";
+                  << " [--prefix <symbol_prefix>] [--code START-END ...] [--compact | --templates RELOCS | --elf-templates]\n";
         return 2;
     } catch (const std::exception &e) {
         std::cerr << "psp_recomp error: " << e.what() << "\n";

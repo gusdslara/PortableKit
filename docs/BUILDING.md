@@ -69,6 +69,16 @@ table per function and one dispatcher, registered at each of their words,
 which finds the function from the guest PC and calls its template with its
 table; without `--templates` the output is unchanged.
 
+For a main PSP PRX with embedded relocation records, use
+`psp_recomp <ELF> --auto <dir> <base> --elf-templates`. Pool its
+`generated_t*.cpp` bodies using the same table format as overlays. Pass
+`ENGINE_REGISTRY <dir>/generated_registry.cpp ENGINE_TEMPLATE_DIR <pool>`
+to `portablekit_add_game`. The executable links the engine template library
+and checks the executable hash and every required template before registering
+guest code. Editions built from the same pool can share the library. The registry
+retains each edition's addresses, imports, and executable hash. Engine
+templates use dispatch on calls that ordinary main units can chain directly.
+
 The port pools the templates of all its overlays in one directory with a
 `table.cpp` listing them by id (`host/overlay_module.hpp`) and passes it to
 `portablekit_add_game(... TEMPLATE_DIR <dir>)`, which builds it into one
