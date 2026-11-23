@@ -808,11 +808,27 @@ void sprite_lists() {
     check(match_sprites(strip, slid_strip, 48.0f, true, &trimmed) == std::vector<int>({0, 1, 2}) &&
               trimmed == std::vector<char>({0, 0, 1}),
           "a panel the screen's edge trims pairs with itself as it slides in");
+    // Each glyph its own 16-texel cell of one sheet.
+    const auto cell = [](Sprite &sprite) {
+        sprite.shape = 77;
+        sprite.u0 = static_cast<float>(sprite.key % 16u) * 16.0f;
+        sprite.v0 = static_cast<float>(sprite.key / 16u % 16u) * 16.0f;
+        sprite.u1 = sprite.u0 + 16.0f;
+        sprite.v1 = sprite.v0 + 16.0f;
+    };
     std::vector<Sprite> leaving_dashes = older, coming_dashes = newer;
-    for (Sprite &sprite : leaving_dashes) sprite.shape = 77;
-    for (Sprite &sprite : coming_dashes) sprite.shape = 77;
+    for (Sprite &sprite : leaving_dashes) cell(sprite);
+    for (Sprite &sprite : coming_dashes) cell(sprite);
     check(match_sprites(leaving_dashes, coming_dashes, 48.0f) == expected,
-          "glyphs of one shape but another cell are not taken for a trim");
+          "glyphs of one shape but another cell are not taken for a trim or a scroll");
+    // A map panned by its texture coordinates: the quad stays, they move.
+    const auto map = [](std::uint64_t key, float v0) {
+        return Sprite{key, 5, 240.0f, 136.0f, 0.0f, 0.0f, 480.0f, 272.0f, 55, 0.0f, v0, 480.0f, v0 + 272.0f};
+    };
+    check(match_sprites({map(1, 64.0f)}, {map(2, 81.0f)}, 48.0f, true, &trimmed) == std::vector<int>({0}) &&
+              trimmed == std::vector<char>({1}) &&
+              match_sprites({map(1, 64.0f)}, {map(2, 64.0f + 272.0f)}, 48.0f) == std::vector<int>({-1}),
+          "a map panned by its texture coordinates pairs with itself; a flipbook's next cell does not");
 
     check(carry_step(19.0f, 0.0f) == 0.0f && carry_step(10.0f, 12.0f) == 10.0f && carry_step(12.0f, 10.0f) == 10.0f &&
               carry_step(-5.0f, 3.0f) == 0.0f && carry_step(-5.0f, -3.0f) == -3.0f,

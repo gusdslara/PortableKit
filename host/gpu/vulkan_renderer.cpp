@@ -1637,7 +1637,10 @@ struct VulkanRenderer::Impl {
     // further than that (interpolation::carry_step). The first step of each
     // group, or kNone.
     std::vector<std::uint32_t> through_arrival, through_arrived;
-    std::vector<std::array<float, 6>> through_steps, through_stepped;
+    // x, y, the colour's four bytes, then u, v and the texel bounds (w and the
+    // normal), for a pair of trimmed or scrolled sprites.
+    static constexpr std::size_t kThroughSteps = 12u;
+    std::vector<std::array<float, kThroughSteps>> through_steps, through_stepped;
     FrameRecord recording_frame;   // the frame the game is drawing
     FrameRecord newer_frame;       // the frame it flipped last
     FrameRecord older_frame;       // the frame before that
@@ -8087,14 +8090,18 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         return true;
     };
 
+    // Whether a vertex's step moved it, or its texture coordinates (a scroll).
+    const auto stepped = [](const std::array<float, kThroughSteps> &step) {
+        return std::fabs(step[0]) > 0.5f || std::fabs(step[1]) > 0.5f || std::fabs(step[6]) > 0.5f ||
+               std::fabs(step[7]) > 0.5f;
+    };
     // Whether an older frame's through-mode group stood still in the pair
     // before: no steps recorded for it, or none that moved.
     const auto stood_still = [&](std::uint32_t group) {
         const std::uint32_t first = group < through_arrived.size() ? through_arrived[group] : kNone;
         if (first == kNone || first + older.groups[group].vertex_count > through_stepped.size()) return true;
         for (std::uint32_t v = 0; v < older.groups[group].vertex_count; ++v)
-            if (std::fabs(through_stepped[first + v][0]) > 0.5f || std::fabs(through_stepped[first + v][1]) > 0.5f)
-                return false;
+            if (stepped(through_stepped[first + v])) return false;
         return true;
     };
     // A step that starts in this pair (a list's row, a cursor) shows nothing
@@ -8184,23 +8191,27 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             through_forward[previous] = next;
             through_backward[next] = previous;
             through_trimmed[previous] = trimmed[i];
-            if (trimmed[i]) continue;
             const ReplayGroup &a = older.groups[previous], &b = newer.groups[next];
-            if (!same_sprites(older, a, newer, b)) continue;
-            if (std::fabs(to[static_cast<std::size_t>(mates[i])].x - from[i].x) > 0.5f ||
-                std::fabs(to[static_cast<std::size_t>(mates[i])].y - from[i].y) > 0.5f) {
-                ++moving;
-                started += stood_still(previous) ? 1u : 0u;
-            }
-            through_arrival[next] = static_cast<std::uint32_t>(through_steps.size());
+            if (!same_sprites(older, a, newer, b, trimmed[i] != 0)) continue;
+            const std::uint32_t first = static_cast<std::uint32_t>(through_steps.size());
+            through_arrival[next] = first;
             for (std::uint32_t v = 0; v < b.vertex_count; ++v) {
                 const GpuVertex &was = older.skinned[a.skinned + v], &is = newer.skinned[b.skinned + v];
-                std::array<float, 6> step{is.x - was.x, is.y - was.y};
+                std::array<float, kThroughSteps> step{is.x - was.x, is.y - was.y};
                 for (std::uint32_t c = 0; c < 4u; ++c)
                     step[2u + c] = static_cast<float>((is.color >> (8u * c)) & 0xFFu) -
                                    static_cast<float>((was.color >> (8u * c)) & 0xFFu);
+                step[6] = is.u - was.u;
+                step[7] = is.v - was.v;
+                step[8] = is.nx - was.nx;
+                step[9] = is.ny - was.ny;
+                step[10] = is.nz - was.nz;
+                step[11] = is.w - was.w;
                 through_steps.push_back(step);
             }
+            if (!stepped(through_steps[first])) continue;
+            ++moving;
+            started += stood_still(previous) ? 1u : 0u;
         }
         through_started = moving == 0u || started * 2u >= moving;
         if (trace_through != 0u) {
@@ -8472,7 +8483,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             // the older), each coordinate goes as far as it moved this frame
             // and the frame before alike (carry_step): a step of a list or a
             // cursor that stops is not carried past where it stopped.
-            const std::array<float, 6> *before = nullptr;
+            const std::array<float, kThroughSteps> *before = nullptr;
             if (ahead && !full_carry) {
                 const std::uint32_t was = through_mate[index];
                 const std::uint32_t first = was < through_arrived.size() ? through_arrived[was] : kNone;
@@ -8483,10 +8494,8 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             const VkDeviceSize bytes = static_cast<VkDeviceSize>(drawn.vertex_count) * sizeof(GpuVertex);
             const GpuVertex *a = same ? base.skinned.data() + drawn.skinned : nullptr;
             const GpuVertex *b = same ? other.skinned.data() + next.skinned : nullptr;
-            // A trim is not carried on: it is held as the newer frame drew it.
             bool differ = false;
-            for (std::uint32_t v = 0; same && !(ahead && (trim || (!full_carry && before == nullptr))) &&
-                                      v < drawn.vertex_count;
+            for (std::uint32_t v = 0; same && !(ahead && !full_carry && before == nullptr) && v < drawn.vertex_count;
                  ++v)
                 differ = differ || a[v].x != b[v].x || a[v].y != b[v].y || a[v].color != b[v].color ||
                          a[v].u != b[v].u || a[v].v != b[v].v;
@@ -8498,9 +8507,17 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 for (std::uint32_t v = 0; v < drawn.vertex_count; ++v) {
                     GpuVertex blended = a[v];
                     if (ahead && !full_carry) {
-                        const std::array<float, 6> step = before != nullptr ? before[v] : std::array<float, 6>{};
+                        const std::array<float, kThroughSteps> step =
+                            before != nullptr ? before[v] : std::array<float, kThroughSteps>{};
                         blended.x += interpolation::carry_step(a[v].x - b[v].x, step[0]) * -s;
                         blended.y += interpolation::carry_step(a[v].y - b[v].y, step[1]) * -s;
+                        // A scroll or a trim carries its texture coordinates on alike.
+                        blended.u += interpolation::carry_step(a[v].u - b[v].u, step[6]) * -s;
+                        blended.v += interpolation::carry_step(a[v].v - b[v].v, step[7]) * -s;
+                        blended.nx += interpolation::carry_step(a[v].nx - b[v].nx, step[8]) * -s;
+                        blended.ny += interpolation::carry_step(a[v].ny - b[v].ny, step[9]) * -s;
+                        blended.nz += interpolation::carry_step(a[v].nz - b[v].nz, step[10]) * -s;
+                        blended.w += interpolation::carry_step(a[v].w - b[v].w, step[11]) * -s;
                         std::uint32_t color = 0u;
                         for (std::uint32_t c = 0u; c < 4u; ++c) {
                             const float from = static_cast<float>((a[v].color >> (8u * c)) & 0xFFu);

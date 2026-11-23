@@ -32,9 +32,10 @@ struct Sprite {
 // (a dash, a letter they share) paired across the list and slid through it.
 // Then sprites left over of one shape pair in drawing order, when both
 // frames have as many and their texture coordinates differ only by a trim
-// (one side or one corner moved): a panel the screen's edge cuts changes them
-// as it slides, a glyph or a flipbook's next cell is another sprite.
-// `trimmed`, when given, marks those pairs.
+// (one side or one corner moved) or a scroll (less than half their extent):
+// a panel the screen's edge cuts changes them as it slides, a map pans by
+// them; a glyph or a flipbook's next cell is another sprite. `trimmed`, when
+// given, marks those pairs.
 std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step,
                                bool check_flow = true, std::vector<char> *trimmed = nullptr);
 

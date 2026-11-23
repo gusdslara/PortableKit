@@ -221,10 +221,17 @@ std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vect
         if (mates[i] < 0 && older[i].shape != 0u) shapes[older[i].shape].older.push_back(static_cast<int>(i));
     for (std::size_t j = 0; j < newer.size(); ++j)
         if (!taken[j] && newer[j].shape != 0u) shapes[newer[j].shape].newer.push_back(static_cast<int>(j));
+    // A trim keeps one side or one corner; a scroll (a map panned by its
+    // texture coordinates) keeps the extent and moves less than half of it.
+    // A glyph or a flipbook's next cell moves a whole cell.
     const auto trim = [](const Sprite &a, const Sprite &b) {
         const bool u_same = a.u0 == b.u0 && a.u1 == b.u1, v_same = a.v0 == b.v0 && a.v1 == b.v1;
         const bool u_side = (a.u0 == b.u0) != (a.u1 == b.u1), v_side = (a.v0 == b.v0) != (a.v1 == b.v1);
-        return (u_same && v_side) || (v_same && u_side) || (u_side && v_side);
+        if ((u_same && v_side) || (v_same && u_side) || (u_side && v_side)) return true;
+        const float width = a.u1 - a.u0, height = a.v1 - a.v0;
+        return !(u_same && v_same) && std::abs(b.u1 - b.u0 - width) < 0.5f && std::abs(b.v1 - b.v0 - height) < 0.5f &&
+               2.0f * std::abs(b.u0 - a.u0) < width + (b.u0 == a.u0 ? 1.0f : 0.0f) &&
+               2.0f * std::abs(b.v0 - a.v0) < height + (b.v0 == a.v0 ? 1.0f : 0.0f);
     };
     for (const auto &[shape, bucket] : shapes) {
         const auto &a = bucket.older, &b = bucket.newer;
