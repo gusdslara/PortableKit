@@ -1626,6 +1626,7 @@ struct VulkanRenderer::Impl {
     // Through-mode groups without a partner: what moves around them
     // (interpolation::sprite_flows), by group of the older and the newer frame.
     std::vector<interpolation::SpriteFlow> through_leaving, through_coming;
+    std::vector<std::uint64_t> through_older_keys, through_newer_keys;  // their pairing keys, for TRACE_THROUGH
     // How each paired through-mode group of the newer frame moved from the
     // older one, per vertex: x, y and the colour's four bytes. A carried
     // present takes the older frame's (from the pair before) to carry no
@@ -8156,6 +8157,12 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 through_steps.push_back(step);
             }
         }
+        if (trace_through != 0u) {
+            through_older_keys.assign(older.groups.size(), 0u);
+            through_newer_keys.assign(newer.groups.size(), 0u);
+            for (std::size_t i = 0; i < from.size(); ++i) through_older_keys[old_groups[i]] = from[i].key;
+            for (std::size_t j = 0; j < to.size(); ++j) through_newer_keys[new_groups[j]] = to[j].key;
+        }
         through_leaving.assign(older.groups.size(), interpolation::SpriteFlow{});
         through_coming.assign(newer.groups.size(), interpolation::SpriteFlow{});
         if (!no_follow) {
@@ -8532,6 +8539,8 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                         if (i < flows.size() && flows[i].moving)
                             std::printf(" flow %.1f,%.1f%s", static_cast<double>(flows[i].dx),
                                         static_cast<double>(flows[i].dy), flows[i].clip ? " clipped" : "");
+                        const std::vector<std::uint64_t> &keys = ahead ? through_newer_keys : through_older_keys;
+                        if (i < keys.size()) std::printf(" key %016llx", static_cast<unsigned long long>(keys[i]));
                         std::printf("\n");
                     } else {
                         std::printf("[through]  other g%zu n%u tex %08x uv %.0f,%.0f at %.1f,%.1f", i, drawn.vertex_count,
@@ -8540,6 +8549,8 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                         if (!ahead && i < through_coming.size() && through_coming[i].moving && through_backward[i] == kNone)
                             std::printf(" brought, flow %.1f,%.1f%s", static_cast<double>(through_coming[i].dx),
                                         static_cast<double>(through_coming[i].dy), through_coming[i].clip ? " clipped" : "");
+                        const std::vector<std::uint64_t> &keys = ahead ? through_older_keys : through_newer_keys;
+                        if (i < keys.size()) std::printf(" key %016llx", static_cast<unsigned long long>(keys[i]));
                         std::printf("\n");
                     }
                 } else if (summary.transformed && !summary.eligible) {

@@ -754,6 +754,49 @@ void sprite_lists() {
               !come[3].moving,
           "a sprite changing its picture in a moving panel goes along whole, its new picture waits");
 
+    // The briefing's list as the game draws it: its top row, its bottom row,
+    // then the highlighted middle row, which scrolling up makes the top one.
+    // A long name leaves at the top, and static text of another sheet lies
+    // under the list. By chance the old top row's B is 1 pixel from the new
+    // top row's, its A 24 and 38 pixels from the new bottom row's, and the
+    // old bottom row's N 10 pixels from the new bottom row's.
+    std::vector<Sprite> before, after;
+    const auto put = [](std::vector<Sprite> &out, std::uint64_t key, float x, float y, std::uint32_t texture = 7) {
+        Sprite sprite = glyph(key, x, y);
+        sprite.texture = texture;
+        out.push_back(sprite);
+    };
+    for (int k = 0; k < 13; ++k) put(before, 'A' + k, 13.0f + 10.0f * k, 202.0f);
+    for (int k = 0; k < 4; ++k) put(before, "NOPQ"[k], 13.0f + 10.0f * k, 240.0f);
+    put(before, 'W', 13.0f, 221.0f);
+    put(before, 'B', 24.0f, 221.0f);
+    put(before, 'X', 34.0f, 221.0f);
+    put(before, 'Y', 44.0f, 221.0f);
+    for (int k = 0; k < 7; ++k) put(before, 1000 + k, 11.0f + 5.0f * k, 264.0f, 9);
+    put(after, 'W', 13.0f, 202.0f);
+    put(after, 'B', 24.0f, 202.0f);
+    put(after, 'X', 34.0f, 202.0f);
+    put(after, 'Y', 44.0f, 202.0f);
+    put(after, 'S', 13.0f, 240.0f);
+    put(after, 'N', 23.0f, 240.0f);
+    put(after, 'T', 30.0f, 240.0f);
+    put(after, 'A', 37.0f, 240.0f);
+    for (int k = 0; k < 4; ++k) put(after, "NOPQ"[k], 13.0f + 10.0f * k, 221.0f);
+    for (int k = 0; k < 7; ++k) put(after, 1000 + k, 11.0f + 5.0f * k, 264.0f, 9);
+    std::vector<int> expected_list(13, -1);
+    for (int k = 0; k < 4; ++k) expected_list.push_back(8 + k);
+    for (int k = 0; k < 4; ++k) expected_list.push_back(k);
+    for (int k = 0; k < 7; ++k) expected_list.push_back(12 + k);
+    const std::vector<int> scrolled = match_sprites(before, after, 48.0f);
+    check(scrolled == expected_list, "rows of a list drawn out of order pair with themselves, not with a coincidence");
+    sprite_flows(before, after, scrolled, gone, come);
+    bool leave = true, enter = true;
+    for (int k = 0; k < 13; ++k) leave = leave && gone[k].moving && near(gone[k].dy, -19.0f) && near(gone[k].top, 196.0f);
+    for (int k = 4; k < 8; ++k)
+        enter = enter && come[k].moving && near(come[k].dy, -19.0f) && near(come[k].bottom, 246.0f);
+    check(leave, "every glyph of a long row leaving goes with the list, its far end too");
+    check(enter, "the row coming in goes with the list beside static text of another sheet");
+
     check(carry_step(19.0f, 0.0f) == 0.0f && carry_step(10.0f, 12.0f) == 10.0f && carry_step(12.0f, 10.0f) == 10.0f &&
               carry_step(-5.0f, 3.0f) == 0.0f && carry_step(-5.0f, -3.0f) == -3.0f,
           "a sprite is carried on no further than it moved the frame before, and not when it started or turned");

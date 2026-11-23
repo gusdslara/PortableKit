@@ -12,100 +12,41 @@ constexpr float kPi = 3.14159265358979f;
 
 float length3(const float *v) noexcept { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 
-// What sprites around a point count for its motion: within this distance,
-// in pixels of the 480x272 screen (a list's next row and a few glyphs of its
-// own), moving alike to within the tolerance.
+// What sprites around a point count for its motion: of any kind within
+// kFlowRadius, of its own sheet within kVoteRadius (a list's rows and a word
+// or two of each), in pixels of the 480x272 screen; moving alike to within
+// kFlowTolerance. The next glyph of a row is within kRowRadius.
 constexpr float kFlowRadius = 32.0f;
+constexpr float kVoteRadius = 64.0f;
+constexpr float kRowRadius = 16.0f;
 constexpr float kFlowTolerance = 2.0f;
-// Past this many pairs a frame is particles, not an interface; and so many
-// sprites around a point are enough to tell what moves there.
-constexpr std::size_t kMaxFlowPairs = 512u;
+// Past this many sprites a frame is particles, not an interface, and pairs
+// without the flow check; so many sprites around a point tell what moves.
+constexpr std::size_t kMaxFlowSprites = 512u;
 constexpr std::size_t kMaxFlowNeighbours = 64u;
 
 bool alike(float dx, float dy, float ex, float ey, float tolerance) noexcept {
     return std::abs(dx - ex) <= tolerance && std::abs(dy - ey) <= tolerance;
 }
 bool still(float dx, float dy) noexcept { return alike(dx, dy, 0.0f, 0.0f, kFlowTolerance); }
+float squared(float x, float y) noexcept { return x * x + y * y; }
 
-// A pair of sprites, at one frame's place, with its motion.
-struct Move {
-    float x, y, dx, dy;
-    std::size_t bucket;
-    int older, newer;
+struct Bucket {
+    std::vector<int> older, newer;
 };
-
-// The motion most moves within kFlowRadius of (x, y) share, how many share
-// it, and how many share `own`; moves of `skip`'s bucket do not count.
-struct Flow {
-    float dx{}, dy{};
-    int support{};
-    int own{};
-};
-Flow local_flow(const std::vector<Move> &moves, float x, float y, std::size_t skip, float own_dx = 0.0f,
-                float own_dy = 0.0f) {
-    std::vector<const Move *> near;
-    for (const Move &move : moves) {
-        const float ex = move.x - x, ey = move.y - y;
-        if (move.bucket != skip && ex * ex + ey * ey <= kFlowRadius * kFlowRadius) near.push_back(&move);
-        if (near.size() == kMaxFlowNeighbours) break;
-    }
-    Flow flow{};
-    float nearest = 0.0f;
-    for (const Move *a : near) {
-        int support = 0;
-        for (const Move *b : near) support += alike(a->dx, a->dy, b->dx, b->dy, kFlowTolerance) ? 1 : 0;
-        const float distance = (a->x - x) * (a->x - x) + (a->y - y) * (a->y - y);
-        if (support > flow.support || (support == flow.support && distance < nearest)) {
-            flow.dx = a->dx;
-            flow.dy = a->dy;
-            flow.support = support;
-            nearest = distance;
-        }
-        flow.own += alike(a->dx, a->dy, own_dx, own_dy, kFlowTolerance) ? 1 : 0;
-    }
-    return flow;
-}
-
-// Gives up the moving pairs that go against a motion the pairs of other
-// buckets around them share: a still pair never, nor one beside another
-// moving with it nearly as often.
-void drop_against_flow(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, std::vector<int> &mates,
-                       const std::vector<std::size_t> &bucket_of) {
-    std::vector<Move> moves;
-    for (int i = 0; i < static_cast<int>(older.size()); ++i) {
-        const int j = mates[static_cast<std::size_t>(i)];
-        if (j < 0) continue;
-        const Sprite &from = older[static_cast<std::size_t>(i)], &to = newer[static_cast<std::size_t>(j)];
-        moves.push_back({from.x, from.y, to.x - from.x, to.y - from.y, bucket_of[static_cast<std::size_t>(i)], i, j});
-    }
-    if (moves.size() > kMaxFlowPairs) return;
-    std::vector<int> dropped;
-    for (const Move &move : moves) {
-        if (still(move.dx, move.dy)) continue;
-        const Flow flow = local_flow(moves, move.x, move.y, move.bucket, move.dx, move.dy);
-        if (flow.support < 2 || still(flow.dx, flow.dy)) continue;
-        const float tolerance = kFlowTolerance + 0.25f * std::max(std::abs(flow.dx), std::abs(flow.dy));
-        if (alike(move.dx, move.dy, flow.dx, flow.dy, tolerance) || flow.support <= 2 * flow.own) continue;
-        dropped.push_back(move.older);
-    }
-    for (const int i : dropped) mates[static_cast<std::size_t>(i)] = -1;
-}
-
-} // namespace
-
-std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step,
-                               bool check_flow) {
-    struct Bucket { std::vector<int> older, newer; };
+std::map<std::uint64_t, Bucket> bucket_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer) {
     std::map<std::uint64_t, Bucket> buckets;
     for (int i = 0; i < static_cast<int>(older.size()); ++i) buckets[older[i].key].older.push_back(i);
     for (int i = 0; i < static_cast<int>(newer.size()); ++i) buckets[newer[i].key].newer.push_back(i);
-    std::vector<std::size_t> bucket_of(older.size());
-    std::size_t index = 0;
-    for (const auto &[key, bucket] : buckets) {
-        for (const int i : bucket.older) bucket_of[static_cast<std::size_t>(i)] = index;
-        ++index;
-    }
+    return buckets;
+}
+
+// Pairing without the flow check: a bucket whose sprites all moved alike in
+// drawing order keeps it, the rest go nearest to what moved around them.
+std::vector<int> match_plain(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step) {
+    const auto buckets = bucket_sprites(older, newer);
     std::vector<int> mates(older.size(), -1);
+    std::map<std::uint32_t, std::vector<int>> anchors;
     for (const auto &[key, bucket] : buckets) {
         const auto &a = bucket.older, &b = bucket.newer;
         if (a.empty() || a.size() != b.size()) continue;
@@ -120,21 +61,15 @@ std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vect
                      std::abs(x - dx) <= 1.0f && std::abs(y - dy) <= 1.0f;
         }
         if (!agree) continue;
-        for (std::size_t k = 0; k < a.size(); ++k) mates[a[k]] = b[k];
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            mates[a[k]] = b[k];
+            anchors[older[a[k]].texture].push_back(a[k]);
+        }
     }
-    if (check_flow) drop_against_flow(older, newer, mates, bucket_of);
-    std::map<std::uint32_t, std::vector<int>> anchors;
     std::vector<bool> taken(newer.size());
-    for (std::size_t i = 0; i < older.size(); ++i) {
-        if (mates[i] < 0) continue;
-        anchors[older[i].texture].push_back(static_cast<int>(i));
-        taken[static_cast<std::size_t>(mates[i])] = true;
-    }
     for (const auto &[key, bucket] : buckets) {
-        std::vector<int> a, b;
-        for (const int i : bucket.older) if (mates[i] < 0) a.push_back(i);
-        for (const int j : bucket.newer) if (!taken[j]) b.push_back(j);
-        if (a.empty() || b.empty()) continue;
+        const auto &a = bucket.older, &b = bucket.newer;
+        if (a.empty() || b.empty() || mates[a.front()] >= 0) continue;
         // Dense particle batches without a coherent translation retain draw
         // order when counts match. Bound the ambiguous all-pairs search.
         if (a.size() > 4096 / b.size()) {
@@ -146,20 +81,16 @@ std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vect
         for (const int i : a) {
             float dx = 0, dy = 0, nearest = step * step;
             for (const int anchor : anchors[older[i].texture]) {
-                const float x = older[anchor].x - older[i].x, y = older[anchor].y - older[i].y;
-                const float distance = x * x + y * y;
+                const float distance = squared(older[anchor].x - older[i].x, older[anchor].y - older[i].y);
                 if (distance >= nearest) continue;
                 nearest = distance;
                 dx = newer[mates[anchor]].x - older[anchor].x;
                 dy = newer[mates[anchor]].y - older[anchor].y;
             }
-            // Beside sprites that move, a partner must move with them.
-            const float tolerance = kFlowTolerance + 0.25f * std::max(std::abs(dx), std::abs(dy));
             for (const int j : b) {
                 const float x = newer[j].x - older[i].x, y = newer[j].y - older[i].y;
                 if (!(std::abs(x) <= step && std::abs(y) <= step)) continue;
-                if (check_flow && !still(dx, dy) && !alike(x, y, dx, dy, tolerance)) continue;
-                candidates.emplace_back((x - dx) * (x - dx) + (y - dy) * (y - dy), x * x + y * y, i, j);
+                candidates.emplace_back(squared(x - dx, y - dy), squared(x, y), i, j);
             }
         }
         std::sort(candidates.begin(), candidates.end());
@@ -169,7 +100,117 @@ std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vect
             taken[j] = true;
         }
     }
-    if (check_flow) drop_against_flow(older, newer, mates, bucket_of);
+    return mates;
+}
+
+} // namespace
+
+std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step,
+                               bool check_flow) {
+    if (!check_flow || older.size() > kMaxFlowSprites || newer.size() > kMaxFlowSprites)
+        return match_plain(older, newer, step);
+    const auto buckets = bucket_sprites(older, newer);
+    std::vector<std::size_t> bucket_of(older.size());
+    std::size_t index = 0;
+    for (const auto &[key, bucket] : buckets) {
+        for (const int i : bucket.older) bucket_of[static_cast<std::size_t>(i)] = index;
+        ++index;
+    }
+    // Every partner a sprite could have: alike, and within `step`. Drawing
+    // order says little: a list draws its highlighted row last, and that row
+    // changes as it scrolls.
+    struct Candidate {
+        int i, j;
+        float dx, dy;
+        int support;     // sprites of other kinds on its sheet around it that could move alike
+        float error;     // from the best supported motion around it
+        float distance;
+    };
+    std::vector<Candidate> candidates;
+    std::vector<std::vector<std::size_t>> own(older.size());
+    std::vector<int> mates(older.size(), -1);
+    std::vector<bool> taken(newer.size());
+    for (const auto &[key, bucket] : buckets) {
+        const auto &a = bucket.older, &b = bucket.newer;
+        if (a.empty() || b.empty()) continue;
+        if (a.size() * b.size() > 4096u) {
+            // Dense particle batches keep drawing order when counts match.
+            if (a.size() == b.size())
+                for (std::size_t k = 0; k < a.size(); ++k) {
+                    mates[a[k]] = b[k];
+                    taken[b[k]] = true;
+                }
+            continue;
+        }
+        for (const int i : a)
+            for (const int j : b) {
+                const float dx = newer[j].x - older[i].x, dy = newer[j].y - older[i].y;
+                if (std::abs(dx) > step || std::abs(dy) > step) continue;
+                own[i].push_back(candidates.size());
+                candidates.push_back({i, j, dx, dy, 0, 0.0f, squared(dx, dy)});
+            }
+    }
+    // A list's scroll is shared by all its glyphs; a glyph that matches one
+    // in another row by chance (the same letter in the row leaving and the
+    // row coming in, 38 pixels apart) by few.
+    std::vector<std::vector<int>> around(older.size());
+    for (std::size_t i = 0; i < older.size(); ++i)
+        for (std::size_t k = 0; k < older.size() && around[i].size() < kMaxFlowNeighbours; ++k)
+            if (k != i && older[k].texture == older[i].texture && bucket_of[k] != bucket_of[i] &&
+                squared(older[k].x - older[i].x, older[k].y - older[i].y) <= kVoteRadius * kVoteRadius)
+                around[i].push_back(static_cast<int>(k));
+    for (Candidate &c : candidates)
+        for (const int k : around[static_cast<std::size_t>(c.i)])
+            for (const std::size_t other : own[static_cast<std::size_t>(k)])
+                if (alike(c.dx, c.dy, candidates[other].dx, candidates[other].dy, kFlowTolerance)) {
+                    ++c.support;
+                    break;
+                }
+    // Where sprites around move, a partner that neither moves with them nor
+    // is nearly as well supported is a coincidence and is left out; staying
+    // put always counts. A row's last glyphs have fewer neighbours, so less
+    // support, for the same motion. Partners that move as the sprites around
+    // them pair first, the best supported first, then those nearest that
+    // motion (a glyph's drop shadow keeps to the shadow).
+    std::vector<char> agrees(candidates.size());
+    std::vector<std::size_t> accepted;
+    for (std::size_t i = 0; i < older.size(); ++i) {
+        if (own[i].empty()) continue;
+        const Candidate *best = nullptr;
+        int moving = 0;
+        const auto consider = [&](std::size_t at) {
+            const Candidate &c = candidates[at];
+            if (best == nullptr || c.support > best->support ||
+                (c.support == best->support && c.distance < best->distance))
+                best = &c;
+            if (!still(c.dx, c.dy)) moving = std::max(moving, c.support);
+        };
+        for (const std::size_t at : own[i]) consider(at);
+        for (const int k : around[i])
+            for (const std::size_t at : own[static_cast<std::size_t>(k)]) consider(at);
+        const float tolerance = kFlowTolerance + 0.25f * std::max(std::abs(best->dx), std::abs(best->dy));
+        const float best_dx = best->dx, best_dy = best->dy;
+        for (const std::size_t at : own[i]) {
+            Candidate &c = candidates[at];
+            c.error = squared(c.dx - best_dx, c.dy - best_dy);
+            agrees[at] = alike(c.dx, c.dy, best_dx, best_dy, tolerance) ? 1 : 0;
+            if (agrees[at] || still(c.dx, c.dy) || 2 * c.support >= moving) accepted.push_back(at);
+        }
+    }
+    std::sort(accepted.begin(), accepted.end(), [&](std::size_t x, std::size_t y) {
+        const Candidate &a = candidates[x], &b = candidates[y];
+        if (agrees[x] != agrees[y]) return agrees[x] > agrees[y];
+        if (a.support != b.support) return a.support > b.support;
+        if (a.error != b.error) return a.error < b.error;
+        if (a.distance != b.distance) return a.distance < b.distance;
+        return x < y;
+    });
+    for (const std::size_t at : accepted) {
+        const Candidate &c = candidates[at];
+        if (mates[static_cast<std::size_t>(c.i)] >= 0 || taken[static_cast<std::size_t>(c.j)]) continue;
+        mates[static_cast<std::size_t>(c.i)] = c.j;
+        taken[static_cast<std::size_t>(c.j)] = true;
+    }
     return mates;
 }
 
@@ -177,41 +218,95 @@ void sprite_flows(const std::vector<Sprite> &older, const std::vector<Sprite> &n
                   std::vector<SpriteFlow> &older_flows, std::vector<SpriteFlow> &newer_flows) {
     older_flows.assign(older.size(), SpriteFlow{});
     newer_flows.assign(newer.size(), SpriteFlow{});
-    std::vector<bool> paired(newer.size());
-    std::vector<Move> from, to;  // the pairs where the older and the newer frame have them
-    constexpr std::size_t kAny = ~std::size_t{0};
+    if (older.size() > kMaxFlowSprites || newer.size() > kMaxFlowSprites) return;
+    // The pairs, where the older and where the newer frame have them.
+    struct Move {
+        float x, y, dx, dy;
+        std::uint32_t texture;
+        int older, newer;
+    };
+    std::vector<Move> from, to;
+    std::vector<char> leaving(older.size(), 1), coming(newer.size(), 1);
     for (int i = 0; i < static_cast<int>(older.size()); ++i) {
         const int j = mates[static_cast<std::size_t>(i)];
         if (j < 0) continue;
-        paired[static_cast<std::size_t>(j)] = true;
+        leaving[static_cast<std::size_t>(i)] = coming[static_cast<std::size_t>(j)] = 0;
         const Sprite &a = older[static_cast<std::size_t>(i)], &b = newer[static_cast<std::size_t>(j)];
-        from.push_back({a.x, a.y, b.x - a.x, b.y - a.y, kAny - 1u, i, j});
-        to.push_back({b.x, b.y, b.x - a.x, b.y - a.y, kAny - 1u, i, j});
+        from.push_back({a.x, a.y, b.x - a.x, b.y - a.y, a.texture, i, j});
+        to.push_back({b.x, b.y, b.x - a.x, b.y - a.y, b.texture, i, j});
     }
-    if (from.size() > kMaxFlowPairs) return;
+    // The motion most pairs around a sprite share: of its own sheet first,
+    // since static text of another (a footer under a list) must not hold
+    // the list's rows, then of any. True when that decided it, moving or not.
     const auto place = [&](const Sprite &sprite, const std::vector<Move> &moves, SpriteFlow &flow) {
-        const Flow found = local_flow(moves, sprite.x, sprite.y, kAny);
-        if (found.support < 2 || still(found.dx, found.dy)) return;
-        flow = {found.dx, found.dy, sprite.left, sprite.top, sprite.right, sprite.bottom, true, true};
-        // The bounds of what moves with it, in both frames: the list's rows
-        // around it, where they were and where they went.
-        for (const Move &move : moves) {
-            const float ex = move.x - sprite.x, ey = move.y - sprite.y;
-            if (ex * ex + ey * ey > kFlowRadius * kFlowRadius ||
-                !alike(move.dx, move.dy, found.dx, found.dy, kFlowTolerance))
-                continue;
-            for (const Sprite *s : {&older[static_cast<std::size_t>(move.older)], &newer[static_cast<std::size_t>(move.newer)]}) {
-                flow.left = std::min(flow.left, s->left);
-                flow.top = std::min(flow.top, s->top);
-                flow.right = std::max(flow.right, s->right);
-                flow.bottom = std::max(flow.bottom, s->bottom);
+        for (const bool own_sheet : {true, false}) {
+            const float radius = own_sheet ? kVoteRadius : kFlowRadius;
+            std::vector<const Move *> near;
+            for (const Move &move : moves)
+                if ((!own_sheet || move.texture == sprite.texture) && near.size() < kMaxFlowNeighbours &&
+                    squared(move.x - sprite.x, move.y - sprite.y) <= radius * radius)
+                    near.push_back(&move);
+            const Move *best = nullptr;
+            int support = 0;
+            for (const Move *a : near) {
+                int count = 0;
+                for (const Move *b : near) count += alike(a->dx, a->dy, b->dx, b->dy, kFlowTolerance) ? 1 : 0;
+                if (count > support) {
+                    best = a;
+                    support = count;
+                }
+            }
+            if (support < 2) continue;
+            if (still(best->dx, best->dy)) return true;
+            // Kept inside the bounds of what moves with it, in both frames:
+            // the list's rows around it, where they were and where they went.
+            flow = {best->dx, best->dy, sprite.left, sprite.top, sprite.right, sprite.bottom, true, true};
+            for (const Move *move : near) {
+                if (!alike(move->dx, move->dy, best->dx, best->dy, kFlowTolerance)) continue;
+                for (const Sprite *s : {&older[static_cast<std::size_t>(move->older)],
+                                        &newer[static_cast<std::size_t>(move->newer)]}) {
+                    flow.left = std::min(flow.left, s->left);
+                    flow.top = std::min(flow.top, s->top);
+                    flow.right = std::max(flow.right, s->right);
+                    flow.bottom = std::max(flow.bottom, s->bottom);
+                }
+            }
+            return true;
+        }
+        return false;
+    };
+    // A row's glyphs nothing decided go as the glyph beside them does: a
+    // long name leaving the list past the rows that move around it.
+    const auto spread = [](const std::vector<Sprite> &sprites, const std::vector<char> &alone,
+                           std::vector<char> &decided, std::vector<SpriteFlow> &flows) {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (std::size_t u = 0; u < sprites.size(); ++u) {
+                if (!alone[u] || decided[u]) continue;
+                for (std::size_t v = 0; v < sprites.size(); ++v) {
+                    if (!alone[v] || !flows[v].moving || sprites[v].texture != sprites[u].texture ||
+                        squared(sprites[v].x - sprites[u].x, sprites[v].y - sprites[u].y) > kRowRadius * kRowRadius)
+                        continue;
+                    SpriteFlow flow = flows[v];
+                    flow.left = std::min(flow.left, sprites[u].left);
+                    flow.top = std::min(flow.top, sprites[u].top);
+                    flow.right = std::max(flow.right, sprites[u].right);
+                    flow.bottom = std::max(flow.bottom, sprites[u].bottom);
+                    flows[u] = flow;
+                    decided[u] = 1;
+                    changed = true;
+                    break;
+                }
             }
         }
     };
+    std::vector<char> older_decided(older.size()), newer_decided(newer.size());
     for (std::size_t i = 0; i < older.size(); ++i)
-        if (mates[i] < 0) place(older[i], from, older_flows[i]);
+        if (leaving[i]) older_decided[i] = place(older[i], from, older_flows[i]) ? 1 : 0;
     for (std::size_t j = 0; j < newer.size(); ++j)
-        if (!paired[j]) place(newer[j], to, newer_flows[j]);
+        if (coming[j]) newer_decided[j] = place(newer[j], to, newer_flows[j]) ? 1 : 0;
+    spread(older, leaving, older_decided, older_flows);
+    spread(newer, coming, newer_decided, newer_flows);
     const auto area = [](float left, float top, float right, float bottom) {
         return std::max(0.0f, right - left) * std::max(0.0f, bottom - top);
     };
@@ -226,7 +321,8 @@ void sprite_flows(const std::vector<Sprite> &older, const std::vector<Sprite> &n
             if (!in.moving) continue;
             const float common = area(std::max(left, b.left), std::max(top, b.top), std::min(right, b.right),
                                       std::min(bottom, b.bottom));
-            if (common <= 0.0f || 2.0f * common < std::min(area(left, top, right, bottom), area(b.left, b.top, b.right, b.bottom)))
+            if (common <= 0.0f ||
+                2.0f * common < std::min(area(left, top, right, bottom), area(b.left, b.top, b.right, b.bottom)))
                 continue;
             out.clip = false;
             in.moving = false;
