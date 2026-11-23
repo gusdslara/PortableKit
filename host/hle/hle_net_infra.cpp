@@ -636,6 +636,8 @@ bool net_infra_enabled() {
 
 void net_infra_connect() { apctl_connect(); }
 
+bool net_infra_session_active() { return state().apctl_state != kApctlDisconnected; }
+
 namespace {
 
 // A URI split into its parts, as sceUriParse lays it out: an opaque flag, then
@@ -1086,8 +1088,13 @@ void register_net_infra(HleRegistrar &hle) {
     });
 
     // --- sceNetApctl -----------------------------------------------------
-    for (const char *name : {"sceNetApctlInit", "sceNetApctlTerm"})
-        hle.add("sceNetApctl", name, [name](Runtime &, AllegrexContext &ctx) { done(ctx, name, 2, 0u); });
+    hle.add("sceNetApctl", "sceNetApctlInit", [](Runtime &, AllegrexContext &ctx) {
+        done(ctx, "sceNetApctlInit", 2, 0u);
+    });
+    hle.add("sceNetApctl", "sceNetApctlTerm", [](Runtime &, AllegrexContext &ctx) {
+        state().apctl_state = kApctlDisconnected;
+        done(ctx, "sceNetApctlTerm", 0, 0u);
+    });
     // (handler, argument)
     hle.add("sceNetApctl", "sceNetApctlAddHandler", [](Runtime &, AllegrexContext &ctx) {
         const std::uint32_t id = state().next_handler++;
@@ -1269,8 +1276,14 @@ void register_net_infra(HleRegistrar &hle) {
     hle.add("sceParseUri", "sceUriEscape", [](Runtime &rt, AllegrexContext &ctx) {
         auto &memory = rt.memory();
         const std::uint32_t out = arg(ctx, 0), needed_out = arg(ctx, 1), out_size = arg(ctx, 2);
+        std::uint32_t input = arg(ctx, 3);
         std::string text;
-        for (const char c : read_cstring(memory, arg(ctx, 3), 4096u)) {
+        // Encoded form data can be longer than a URL. Read until the guest's
+        // terminator and reject an input that runs outside mapped memory.
+        for (;;) {
+            if (!memory.contains(input)) return done(ctx, "sceUriEscape", 4, kHttpFailed);
+            const char c = static_cast<char>(memory.load8(input++));
+            if (c == '\0') break;
             if (std::isalnum(static_cast<unsigned char>(c)) != 0 || std::strchr("-_.~", c) != nullptr) {
                 text += c;
             } else {

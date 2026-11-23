@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The player's settings: what the in-game menu changes and settings.ini in the
@@ -150,11 +151,12 @@ struct Settings {
     std::vector<std::string> adhoc_recent;  // sessions joined lately, the latest first
     std::uint32_t adhoc_host_port{27312};   // the built-in server's adhocctl port; the relay is on the next
     std::string gps_location;          // "latitude, longitude" for a game's GPS receiver; empty: none plugged in
+    std::string online_server;          // custom infrastructure host[:web port], empty uses the profile default
+    std::uint32_t text_language{};      // zero uses the disc default, otherwise PSP language 1 through 5
 
     // Interface
     bool compact_interface{};         // smaller menus, sized for the display's DPI
-    bool menu_pause{true};             // opening the menu pauses the game
-    bool menu_pause_multiplayer{};     // ...also during ad hoc play, where a paused game stops answering its peers
+    bool menu_pause{true};             // opening the menu pauses offline play
     bool menu_on_focus_loss{};         // another window taking the focus opens the menu
     bool menu_hint_seen{};             // the "Esc / L3+R3 opens the menu" hint was shown
     std::string last_folder;           // where the setup's file browser was last used
@@ -203,5 +205,6 @@ void save();
 // The environment variable that decided this setting, or empty when the
 // file or the default did. The name carries the game's own prefix.
 [[nodiscard]] std::string overridden_by(const char *key);
+[[nodiscard]] bool valid_online_server(std::string_view server);
 
 } // namespace portablekit::settings

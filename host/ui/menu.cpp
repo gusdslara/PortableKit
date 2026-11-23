@@ -22,6 +22,7 @@
 #include "fonts/game_font.hpp"
 #include "gpu/frame_pacing.hpp"
 #include "gpu/vulkan_renderer.hpp"
+#include "hle/hle_net_infra.hpp"
 #include "profile.hpp"
 #include "input/bindings.hpp"
 #include "input/motion.hpp"
@@ -508,6 +509,27 @@ void Menu::gameplay() {
     game_screen_open_ = portablekit::game().game_settings_screen && portablekit::game().game_settings_screen(back_);
     if (game_screen_open_) return;
     settings::Settings &s = settings::current();
+    const auto &profile = portablekit::game();
+    if (profile.disc_voice_language != nullptr || profile.selectable_text_language || profile.draw_voice_language) {
+        section("Language");
+        if (profile.draw_voice_language)
+            profile.draw_voice_language();
+        else if (profile.disc_voice_language != nullptr)
+            info_row("Voices", std::string(profile.disc_voice_language) + " (disc)");
+        if (profile.selectable_text_language) {
+            static constexpr const char *languages[] = {
+                "Disc default", "English", "Français", "Español", "Deutsch", "Italiano",
+            };
+            if (const int delta = choice_row("Text language", languages[s.text_language],
+                    options_for("game.text_language", "Text language at game startup. Applies after restarting "
+                                                       "the game."))) {
+                s.text_language = (static_cast<int>(s.text_language) + delta + 6) % 6;
+                settings::save();
+            }
+        } else {
+            info_row("Text language", profile.disc_voice_language);
+        }
+    }
     section("Speed");
     if (choice_row("Game speed", s.unthrottled ? "Unlimited" : "Normal",
                    options_for("video.unthrottled", "Normal holds the game to real time. Unlimited lets it run as "
@@ -558,20 +580,11 @@ void Menu::gameplay() {
     // One of them asked for a restart (GameProfile::draw_game_settings).
     if (install::restart_requested_on_exit()) quit_ = close_ = true;
     section("Menu");
-    if (toggle_row("Pause the game when the menu opens", s.menu_pause,
-                   options_for("ui.menu_pause", "On: the game stops while this menu is open. Off: it keeps running "
-                                                "and playing sound behind the menu, which takes all input. Applies "
-                                                "the next time the menu opens."))) {
+    if (toggle_row("Pause offline play when the menu opens", s.menu_pause,
+                   options_for("ui.menu_pause", "Pauses offline play while the menu takes input. During a network "
+                                                "session the game and audio keep running. Applies the next time "
+                                                "the menu opens."))) {
         s.menu_pause = !s.menu_pause;
-        settings::save();
-    }
-    // Ad hoc play only, so left out with the Network tab.
-    if (portablekit::game().adhoc_menu && toggle_row("Pause during multiplayer", s.menu_pause_multiplayer,
-                   options_for("ui.menu_pause_multiplayer",
-                               "In ad hoc play the game keeps running behind the menu unless this is on: a paused "
-                               "game stops answering the other players and can drop the session. Applies the next "
-                               "time the menu opens."))) {
-        s.menu_pause_multiplayer = !s.menu_pause_multiplayer;
         settings::save();
     }
     if (toggle_row("Open the menu when switching away", s.menu_on_focus_loss,
@@ -591,8 +604,8 @@ void Menu::gameplay() {
         restore("video.fast_loading", s.fast_loading, d.fast_loading);
         restore("video.present_at_draw_sync", s.present_at_draw_sync, d.present_at_draw_sync);
         restore("video.pace_at_pad_read", s.pace_at_pad_read, d.pace_at_pad_read);
+        restore("game.text_language", s.text_language, d.text_language);
         restore("ui.menu_pause", s.menu_pause, d.menu_pause);
-        restore("ui.menu_pause_multiplayer", s.menu_pause_multiplayer, d.menu_pause_multiplayer);
         restore("ui.menu_on_focus_loss", s.menu_on_focus_loss, d.menu_on_focus_loss);
         if (portablekit::game().reset_game_settings) portablekit::game().reset_game_settings();
         settings::save();
@@ -1372,6 +1385,22 @@ void Menu::network() {
     settings::Settings &s = settings::current();
     adhoc::Client &client = adhoc::Client::get();
     const adhoc::Diagnostics d = client.diagnostics();
+    static bool invalid_online_server = false;
+    if (const char *server = portablekit::game().default_infrastructure_server) {
+        section("Dedicated server");
+        info_row("Online service after restart", s.online_server.empty() ? server : s.online_server);
+        std::string address = s.online_server;
+        if (text_row("online_server", "Custom server", address, 100u, true, address_character,
+                     options_for("network.online_server", "Host name or IPv4 address, with optional :web port. "
+                                                          "Clear to use the default service. Applies after restarting."))) {
+            invalid_online_server = !settings::valid_online_server(address);
+            if (!invalid_online_server) {
+                s.online_server = std::move(address);
+                settings::save();
+            }
+        }
+        if (invalid_online_server) info_row("Custom server", "Enter a host or host:port (1–65535).");
+    }
     play_together();
     section("Ad hoc play");
     if (toggle_row("Ad hoc play", s.adhoc,
@@ -1381,11 +1410,10 @@ void Menu::network() {
         settings::save();
         adhoc_apply_settings();
     }
-    if (text_row("server", "Server", s.adhoc_server, 100u, true, host_character,
-                 options_for("network.server", "The session or PSP ad hoc server the game goes on line with: host "
-                                               "name or address, host:port if it is not on 27312. Joining fills "
-                                               "it in; for a public server, type its name. Applies the next time "
-                                               "the game goes on line."))) {
+    if (text_row("server", "Ad hoc server", s.adhoc_server, 100u, true, host_character,
+                 options_for("network.server", "Server for local wireless play and hosted sessions. Joining fills "
+                                               "this in. Enter host:port for a server that uses a port other than "
+                                               "27312. Applies on the next ad hoc connection."))) {
         settings::save();
         adhoc_apply_settings();
     }
@@ -1403,7 +1431,7 @@ void Menu::network() {
                                             "degrees, such as 35.68, 139.69. Empty: no receiver is plugged in.")))
         settings::save();
 
-    section("Status");
+    section("Ad hoc status");
     info_row("Connection", connection_text(d));
     if (adhoc_hosting()) {
         const adhoc::ServerStatus st = adhoc_host_status();
@@ -1485,15 +1513,18 @@ void Menu::network() {
 
     ImGui::Dummy({0.0f, font_gap()});
     if (button_row("Restore network defaults",
-                   {false, {}, "Ad hoc play off, no server, no nickname and no GPS location. Your address stays."})) {
+                   {false, {}, "Restore the default online service, turn ad hoc play off and clear the ad hoc server, "
+                               "nickname and GPS location. The online service changes after restarting."})) {
         const settings::Settings &defaults = settings::defaults();
         const auto restore = [&](const char *key, auto &value, const auto &fallback) {
             if (settings::overridden_by(key).empty()) value = fallback;
         };
         restore("network.adhoc", s.adhoc, defaults.adhoc);
         restore("network.server", s.adhoc_server, defaults.adhoc_server);
+        restore("network.online_server", s.online_server, defaults.online_server);
         restore("network.nickname", s.adhoc_nickname, defaults.adhoc_nickname);
         restore("network.gps", s.gps_location, defaults.gps_location);
+        invalid_online_server = false;
         settings::save();
         adhoc_apply_settings();
     }
@@ -1794,8 +1825,7 @@ void draw_over_game() {
 }
 
 bool menu_pauses() {
-    const settings::Settings &s = settings::current();
-    return adhoc_session_active() ? s.menu_pause_multiplayer : s.menu_pause;
+    return settings::current().menu_pause && !net_infra_session_active() && !adhoc_session_active();
 }
 
 void open_menu_over_game() {

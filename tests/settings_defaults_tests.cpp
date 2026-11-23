@@ -76,6 +76,12 @@ void test_portable_folder() {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "network-language") {
+        check(current().online_server == "127.0.0.1:18080", "online endpoint override loads");
+        check(current().text_language == 2u, "French text override loads");
+        check(overridden_by("network.online_server") == "PORTABLEKIT_ONLINE_SERVER", "menu respects the override");
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "compact") {
         check(current().compact_interface, "compact interface loads from settings.ini");
         save();
@@ -113,6 +119,11 @@ int main(int argc, char **argv) {
         return failures ? 1 : 0;
     }
     test_desktop_is_the_declared_defaults();
+    check(valid_online_server("") && valid_online_server("server.example") &&
+              valid_online_server("127.0.0.1:18080"), "default, hostname and IPv4 web port are accepted");
+    check(!valid_online_server("https://server.example") && !valid_online_server("server.example:") &&
+              !valid_online_server("server.example:0") && !valid_online_server("server.example:65536"),
+          "server fields reject URLs and invalid ports");
     check(!Settings{}.compact_interface, "compact interface is opt-in");
     check(portablekit::ui::interface_font_size(1080, 1, false) == 37, "automatic 1080p sizing stays unchanged");
     check(portablekit::ui::interface_font_size(1080, 1, true) == 20, "compact 1080p interface uses desktop text size");

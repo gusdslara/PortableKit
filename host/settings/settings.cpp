@@ -4,6 +4,7 @@
 #include "install/user_data.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +15,21 @@
 #include <vector>
 
 namespace portablekit::settings {
+
+bool valid_online_server(std::string_view server) {
+    if (server.empty()) return true;
+    const auto colon = server.find(':');
+    const auto host = server.substr(0, colon);
+    if (host.empty() || host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") !=
+                            std::string_view::npos)
+        return false;
+    if (colon == std::string_view::npos) return true;
+    const auto port = server.substr(colon + 1);
+    std::uint32_t number{};
+    const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), number);
+    return error == std::errc{} && end == port.data() + port.size() && number > 0 && number <= 65535;
+}
+
 namespace {
 
 // One setting: its key in settings.ini, the variable that overrides it, and
@@ -409,6 +425,16 @@ const std::vector<Field> &fields() {
              return true;
          },
          [](const Settings &s) { return s.adhoc_server; }, [](Settings &s, const char *t) { s.adhoc_server = t; }},
+        {"network.online_server", "ONLINE_SERVER",
+         [](Settings &s, const std::string &t) {
+             if (!valid_online_server(t)) return false;
+             s.online_server = t;
+             return true;
+         },
+         [](const Settings &s) { return s.online_server; }, nullptr},
+        {"game.text_language", "TEXT_LANGUAGE",
+         [](Settings &s, const std::string &t) { return parse_uint(t, 0u, 5u, s.text_language); },
+         [](const Settings &s) { return std::to_string(s.text_language); }, nullptr},
         {"network.nickname", "ADHOC_NICKNAME",
          [](Settings &s, const std::string &t) {
              s.adhoc_nickname = t;
@@ -432,10 +458,6 @@ const std::vector<Field> &fields() {
          [](Settings &s, const std::string &t) { return parse_bool(t, s.menu_pause); },
          [](const Settings &s) { return std::string(s.menu_pause ? "1" : "0"); },
          [](Settings &s, const char *t) { s.menu_pause = variable_flag(t); }},
-        {"ui.menu_pause_multiplayer", "MENU_PAUSE_MULTIPLAYER",
-         [](Settings &s, const std::string &t) { return parse_bool(t, s.menu_pause_multiplayer); },
-         [](const Settings &s) { return std::string(s.menu_pause_multiplayer ? "1" : "0"); },
-         [](Settings &s, const char *t) { s.menu_pause_multiplayer = variable_flag(t); }},
         BOOL_FIELD("ui.menu_on_focus_loss", menu_on_focus_loss),
         BOOL_FIELD("ui.compact_interface", compact_interface),
         {"network.recent", nullptr,
@@ -524,7 +546,10 @@ void load(State &s) {
         if (field.variable == nullptr) continue;
         const char *text = portablekit::env(field.variable);
         if (text == nullptr) continue;
-        field.parse_variable(s.values, text);
+        if (field.parse_variable != nullptr)
+            field.parse_variable(s.values, text);
+        else if (!field.parse(s.values, text))
+            continue;
         s.overrides[field.key] = env_name(field.variable);
     }
     // Bindings settings.ini did not hold are defaults, which must not take a
@@ -603,6 +628,7 @@ void save() {
             entries[field.key] = field.format(s.values);
         }
         entries.erase(kRetiredTypeNameKey);
+        entries.erase("ui.menu_pause_multiplayer");
         install::write_settings_file(s.data_dir, entries);
     } catch (const std::exception &e) {
         std::cerr << "[settings] cannot write settings.ini: " << e.what() << "\n";

@@ -360,6 +360,9 @@ if(PSPRECOMP_BUILD_TESTS)
     target_link_libraries(portablekit_settings_tests PRIVATE psprecomp_core)
     set_target_properties(portablekit_settings_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
     add_test(NAME portablekit_settings_tests COMMAND portablekit_settings_tests)
+    add_test(NAME portablekit_network_language_settings COMMAND ${CMAKE_COMMAND} -E env
+        PORTABLEKIT_ONLINE_SERVER=127.0.0.1:18080 PORTABLEKIT_TEXT_LANGUAGE=2
+        $<TARGET_FILE:portablekit_settings_tests> network-language)
     add_test(NAME portablekit_fps_override_test COMMAND ${CMAKE_COMMAND} -E env
         PORTABLEKIT_PERF=fps $<TARGET_FILE:portablekit_settings_tests> fps)
     add_test(NAME portablekit_fov_override_test COMMAND ${CMAKE_COMMAND} -E env

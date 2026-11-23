@@ -6,6 +6,7 @@
 
 #include "kernel/rtc_time.hpp"
 #include "overlays.hpp"
+#include "settings/settings.hpp"
 #include "user_modules.hpp"
 
 #include "psprecomp/common.hpp"
@@ -207,6 +208,9 @@ void register_interrupts(HleRegistrar &hle) {
 }
 
 void register_platform(HleRegistrar &hle) {
+    const auto &profile = portablekit::game();
+    const auto chosen_language = profile.selectable_text_language ? settings::current().text_language : 0u;
+    const auto language = chosen_language != 0u ? chosen_language : profile.system_language;
     hle.add("scePower", "scePowerRegisterCallback", [](Runtime &, AllegrexContext &ctx) {
         // Report mains power with a healthy battery so the game stops waiting for
         // the first power notification.
@@ -301,8 +305,8 @@ void register_platform(HleRegistrar &hle) {
         kernel().finish(ctx, 0u);
     });
     // (int *language, int *button): the console's, as GetSystemParamInt says.
-    hle.add("sceImpose", "sceImposeGetLanguageMode", [](Runtime &rt, AllegrexContext &ctx) {
-        if (arg(ctx, 0) != 0u) rt.memory().store32(arg(ctx, 0), portablekit::game().system_language);
+    hle.add("sceImpose", "sceImposeGetLanguageMode", [language](Runtime &rt, AllegrexContext &ctx) {
+        if (arg(ctx, 0) != 0u) rt.memory().store32(arg(ctx, 0), language);
         if (arg(ctx, 1) != 0u) rt.memory().store32(arg(ctx, 1), portablekit::game().confirm_button);
         kernel().finish(ctx, 0u);
     });
@@ -329,13 +333,13 @@ void register_platform(HleRegistrar &hle) {
         write_cstring(rt.memory(), arg(ctx, 1), "PortableKit", arg(ctx, 2));
         kernel().finish(ctx, 0u);
     });
-    hle.add("sceUtility", "sceUtilityGetSystemParamInt", [](Runtime &rt, AllegrexContext &ctx) {
+    hle.add("sceUtility", "sceUtilityGetSystemParamInt", [language](Runtime &rt, AllegrexContext &ctx) {
         std::uint32_t value = 0u;
         switch (arg(ctx, 0)) {
         case 2u: value = 1u; break;  // ad hoc channel: automatic
         case 4u: value = 0u; break;  // date format YYYYMMDD
         case 5u: value = 0u; break;  // 24-hour clock
-        case 8u: value = portablekit::game().system_language; break;
+        case 8u: value = language; break;
         case 9u: value = portablekit::game().confirm_button; break;
         default: break;
         }
