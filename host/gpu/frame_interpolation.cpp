@@ -106,7 +106,8 @@ std::vector<int> match_plain(const std::vector<Sprite> &older, const std::vector
 } // namespace
 
 std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step,
-                               bool check_flow) {
+                               bool check_flow, std::vector<char> *trimmed) {
+    if (trimmed != nullptr) trimmed->assign(older.size(), 0);
     if (!check_flow || older.size() > kMaxFlowSprites || newer.size() > kMaxFlowSprites)
         return match_plain(older, newer, step);
     const auto buckets = bucket_sprites(older, newer);
@@ -210,6 +211,30 @@ std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vect
         if (mates[static_cast<std::size_t>(c.i)] >= 0 || taken[static_cast<std::size_t>(c.j)]) continue;
         mates[static_cast<std::size_t>(c.i)] = c.j;
         taken[static_cast<std::size_t>(c.j)] = true;
+    }
+    // Sprites left over of one shape, as many in both frames, in drawing
+    // order and within `step`: a panel sliding in past the screen's edge has
+    // its hidden part trimmed off its texture coordinates, a new pair each
+    // frame, and stood still while the panels beside it slid.
+    std::map<std::uint64_t, Bucket> shapes;
+    for (std::size_t i = 0; i < older.size(); ++i)
+        if (mates[i] < 0 && older[i].shape != 0u) shapes[older[i].shape].older.push_back(static_cast<int>(i));
+    for (std::size_t j = 0; j < newer.size(); ++j)
+        if (!taken[j] && newer[j].shape != 0u) shapes[newer[j].shape].newer.push_back(static_cast<int>(j));
+    const auto trim = [](const Sprite &a, const Sprite &b) {
+        const bool u_same = a.u0 == b.u0 && a.u1 == b.u1, v_same = a.v0 == b.v0 && a.v1 == b.v1;
+        const bool u_side = (a.u0 == b.u0) != (a.u1 == b.u1), v_side = (a.v0 == b.v0) != (a.v1 == b.v1);
+        return (u_same && v_side) || (v_same && u_side) || (u_side && v_side);
+    };
+    for (const auto &[shape, bucket] : shapes) {
+        const auto &a = bucket.older, &b = bucket.newer;
+        if (a.empty() || a.size() != b.size()) continue;
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            const Sprite &from = older[a[k]], &to = newer[b[k]];
+            if (std::abs(to.x - from.x) > step || std::abs(to.y - from.y) > step || !trim(from, to)) continue;
+            mates[a[k]] = b[k];
+            if (trimmed != nullptr) (*trimmed)[a[k]] = 1;
+        }
     }
     return mates;
 }

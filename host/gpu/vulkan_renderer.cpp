@@ -1627,6 +1627,10 @@ struct VulkanRenderer::Impl {
     // (interpolation::sprite_flows), by group of the older and the newer frame.
     std::vector<interpolation::SpriteFlow> through_leaving, through_coming;
     std::vector<std::uint64_t> through_older_keys, through_newer_keys;  // their pairing keys, for TRACE_THROUGH
+    // By group of the older frame: paired as a trim, its texture coordinates
+    // blended too (interpolation::match_sprites).
+    std::vector<char> through_trimmed;
+    bool through_started{};  // most moving pairs stood still the pair before: their step began now
     // How each paired through-mode group of the newer frame moved from the
     // older one, per vertex: x, y and the colour's four bytes. A carried
     // present takes the older frame's (from the pair before) to carry no
@@ -7558,6 +7562,7 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
     through_backward.clear();
     through_leaving.clear();
     through_coming.clear();
+    through_trimmed.clear();
     // The newer frame's steps become the older frame's.
     through_arrived.swap(through_arrival);
     through_stepped.swap(through_steps);
@@ -7935,9 +7940,9 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     }();
     // <prefix>_TRACE_THROUGH=N: the 2D draws of the first N frame pairs whose
     // interface moved: each frame's through-mode groups with what the blend
-    // did to them (m moved, = paired and still, h held, u left alone, f
-    // followed what moves around it; the newer frame's "brought" were drawn
-    // in coming with it), and
+    // did to them (m moved, t moved as a trim, = paired and still, h held, u
+    // left alone, f followed what moves around it; the newer frame's
+    // "brought" were drawn in coming with it), with their pairing keys, and
     // its orthographic draws, which are not blended.
     static const std::uint32_t trace_through = [] {
         const char *text = portablekit::env("TRACE_THROUGH");
@@ -8056,10 +8061,11 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     };
 
     // Two through-mode groups are the same sprites, moved, when they have the
-    // same state and texture coordinates at every vertex, and no vertex moved
-    // further than max_through_step.
+    // same state and texture coordinates at every vertex (a pair match_sprites
+    // took for a trim may differ there), and no vertex moved further than
+    // max_through_step.
     const auto same_sprites = [&](const FrameRecord &frame, const ReplayGroup &drawn, const FrameRecord &with,
-                                  const ReplayGroup &next) {
+                                  const ReplayGroup &next, bool trimmed = false) {
         // Not same_state(): the lighting block offsets lie in each frame's
         // own region of the buffer, and a through-mode draw uses none.
         const DrawState &sa = drawn.state, &sb = next.state;
@@ -8075,11 +8081,31 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         const GpuVertex *b = with.skinned.data() + next.skinned;
         const float limit = cut_thresholds.max_through_step;
         for (std::uint32_t v = 0; v < drawn.vertex_count; ++v)
-            if (!(a[v].u == b[v].u && a[v].v == b[v].v && std::fabs(b[v].x - a[v].x) <= limit &&
+            if (!((trimmed || (a[v].u == b[v].u && a[v].v == b[v].v)) && std::fabs(b[v].x - a[v].x) <= limit &&
                   std::fabs(b[v].y - a[v].y) <= limit))
                 return false;
         return true;
     };
+
+    // Whether an older frame's through-mode group stood still in the pair
+    // before: no steps recorded for it, or none that moved.
+    const auto stood_still = [&](std::uint32_t group) {
+        const std::uint32_t first = group < through_arrived.size() ? through_arrived[group] : kNone;
+        if (first == kNone || first + older.groups[group].vertex_count > through_stepped.size()) return true;
+        for (std::uint32_t v = 0; v < older.groups[group].vertex_count; ++v)
+            if (std::fabs(through_stepped[first + v][0]) > 0.5f || std::fabs(through_stepped[first + v][1]) > 0.5f)
+                return false;
+        return true;
+    };
+    // A step that starts in this pair (a list's row, a cursor) shows nothing
+    // of it until the blended presents, which with Prediction begin halfway
+    // through the frame: blended by `t`, half the step appeared at once. It
+    // is spread over those presents instead, from where it was to where it
+    // goes; <prefix>_INTERPOLATION_NO_THROUGH_RAMP blends it by `t`.
+    static const bool no_ramp = portablekit::env("INTERPOLATION_NO_THROUGH_RAMP") != nullptr;
+    const float ramp_from =
+        no_ramp ? 0.0f : std::clamp(static_cast<float>(present_clock.lead_us()) / span_us, 0.0f, 0.9f);
+    const float ramped = ahead ? s : std::clamp((t - ramp_from) / (1.0f - ramp_from), 0.0f, 1.0f);
 
     // Match in chronological order once per pair. Carried presents use the
     // inverse so that crossing the newer frame cannot change a sprite's mate.
@@ -8109,6 +8135,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 mix(group.count);
                 mix(group.vertex_count);
                 mix(frame.summaries[group.first_draw].texture_address);
+                const std::uint64_t shape = hash;
                 // The texture coordinates say which sprites of a sheet these are:
                 // a glyph more in a line of text then leaves the other glyphs
                 // their partners, and only its own kind unpaired.
@@ -8116,6 +8143,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 float x = 0, y = 0;
                 const GpuVertex &first = frame.skinned[group.skinned];
                 float left = first.x, top = first.y, right = first.x, bottom = first.y;
+                float u0 = first.u, v0 = first.v, u1 = first.u, v1 = first.v;
                 for (std::uint32_t v = 0; v < group.vertex_count; ++v) {
                     const GpuVertex &vertex = frame.skinned[group.skinned + v];
                     mix(std::bit_cast<std::uint32_t>(vertex.u));
@@ -8126,27 +8154,44 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                     top = std::min(top, vertex.y);
                     right = std::max(right, vertex.x);
                     bottom = std::max(bottom, vertex.y);
+                    u0 = std::min(u0, vertex.u);
+                    v0 = std::min(v0, vertex.v);
+                    u1 = std::max(u1, vertex.u);
+                    v1 = std::max(v1, vertex.v);
                 }
                 groups.push_back(i);
                 sprites.push_back({hash, frame.summaries[group.first_draw].texture_address, x / group.vertex_count,
-                                   y / group.vertex_count, left, top, right, bottom});
+                                   y / group.vertex_count, left, top, right, bottom, shape, u0, v0, u1, v1});
             }
             return sprites;
         };
         std::vector<std::uint32_t> old_groups, new_groups;
         const auto from = collect(older, old_groups), to = collect(newer, new_groups);
-        const auto mates = interpolation::match_sprites(from, to, cut_thresholds.max_through_step, !no_flow_check);
+        std::vector<char> trimmed;
+        const auto mates =
+            interpolation::match_sprites(from, to, cut_thresholds.max_through_step, !no_flow_check, &trimmed);
         through_forward.assign(older.groups.size(), kNone);
         through_backward.assign(newer.groups.size(), kNone);
+        through_trimmed.assign(older.groups.size(), 0);
         through_arrival.assign(newer.groups.size(), kNone);
         through_steps.clear();
+        // Whether the pairs that move now stood still the frame before, most of
+        // them: a step just started (fresh_step below).
+        std::size_t moving = 0u, started = 0u;
         for (std::size_t i = 0; i < mates.size(); ++i) {
             if (mates[i] < 0) continue;
             const auto previous = old_groups[i], next = new_groups[mates[i]];
             through_forward[previous] = next;
             through_backward[next] = previous;
+            through_trimmed[previous] = trimmed[i];
+            if (trimmed[i]) continue;
             const ReplayGroup &a = older.groups[previous], &b = newer.groups[next];
             if (!same_sprites(older, a, newer, b)) continue;
+            if (std::fabs(to[static_cast<std::size_t>(mates[i])].x - from[i].x) > 0.5f ||
+                std::fabs(to[static_cast<std::size_t>(mates[i])].y - from[i].y) > 0.5f) {
+                ++moving;
+                started += stood_still(previous) ? 1u : 0u;
+            }
             through_arrival[next] = static_cast<std::uint32_t>(through_steps.size());
             for (std::uint32_t v = 0; v < b.vertex_count; ++v) {
                 const GpuVertex &was = older.skinned[a.skinned + v], &is = newer.skinned[b.skinned + v];
@@ -8157,6 +8202,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 through_steps.push_back(step);
             }
         }
+        through_started = moving == 0u || started * 2u >= moving;
         if (trace_through != 0u) {
             through_older_keys.assign(older.groups.size(), 0u);
             through_newer_keys.assign(newer.groups.size(), 0u);
@@ -8218,7 +8264,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             const ReplayGroup &drawn = newer.groups[next_coming];
             if (!flow.moving || through_backward[next_coming] != kNone) continue;
             DrawState state = drawn.state;
-            if (moved_sprite(newer, drawn, flow, t - 1.0f, state)) ++through_brought;
+            if (moved_sprite(newer, drawn, flow, (through_started ? ramped : t) - 1.0f, state)) ++through_brought;
         }
     };
 
@@ -8416,7 +8462,12 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             // are blended; w and the normal carry a sprite's texel bounds.
             const ReplayGroup &next = other.groups[through_mate[index]];
             if (!ahead) bring_coming(through_mate[index]);
-            const bool same = same_sprites(base, drawn, other, next);
+            const std::uint32_t older_group = ahead ? through_mate[index] : static_cast<std::uint32_t>(index);
+            const bool trim = older_group < through_trimmed.size() && through_trimmed[older_group] != 0;
+            const bool same = same_sprites(base, drawn, other, next, trim);
+            // Between the frames, a step that began in this pair is spread over
+            // the blended presents (ramped).
+            const float by = !ahead && through_started && stood_still(older_group) ? ramped : s;
             // Carried on past the newer frame (`ahead`: a the newer frame, b
             // the older), each coordinate goes as far as it moved this frame
             // and the frame before alike (carry_step): a step of a list or a
@@ -8432,9 +8483,13 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             const VkDeviceSize bytes = static_cast<VkDeviceSize>(drawn.vertex_count) * sizeof(GpuVertex);
             const GpuVertex *a = same ? base.skinned.data() + drawn.skinned : nullptr;
             const GpuVertex *b = same ? other.skinned.data() + next.skinned : nullptr;
+            // A trim is not carried on: it is held as the newer frame drew it.
             bool differ = false;
-            for (std::uint32_t v = 0; same && !(ahead && !full_carry && before == nullptr) && v < drawn.vertex_count; ++v)
-                differ = differ || a[v].x != b[v].x || a[v].y != b[v].y || a[v].color != b[v].color;
+            for (std::uint32_t v = 0; same && !(ahead && (trim || (!full_carry && before == nullptr))) &&
+                                      v < drawn.vertex_count;
+                 ++v)
+                differ = differ || a[v].x != b[v].x || a[v].y != b[v].y || a[v].color != b[v].color ||
+                         a[v].u != b[v].u || a[v].v != b[v].v;
             bool moved = false;
             if (!same) {
                 ++through_held;
@@ -8455,8 +8510,18 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                         }
                         blended.color = color;
                     } else {
-                        blended.x += (b[v].x - blended.x) * s;
-                        blended.y += (b[v].y - blended.y) * s;
+                        blended.x += (b[v].x - blended.x) * by;
+                        blended.y += (b[v].y - blended.y) * by;
+                        if (trim) {
+                            // The trimmed edge's texture coordinates follow it,
+                            // and so do the texel bounds w and the normal carry.
+                            blended.u += (b[v].u - blended.u) * by;
+                            blended.v += (b[v].v - blended.v) * by;
+                            blended.nx += (b[v].nx - blended.nx) * by;
+                            blended.ny += (b[v].ny - blended.ny) * by;
+                            blended.nz += (b[v].nz - blended.nz) * by;
+                            blended.w += (b[v].w - blended.w) * by;
+                        }
                         // A fade is the vertex colour's alpha stepping each frame;
                         // carried on, it would step past the range.
                         if (a[v].color != b[v].color) {
@@ -8465,13 +8530,14 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                                 const float from = static_cast<float>((a[v].color >> shift) & 0xFFu);
                                 const float to = static_cast<float>((b[v].color >> shift) & 0xFFu);
                                 color |= static_cast<std::uint32_t>(
-                                             std::clamp(std::lround(from + (to - from) * s), 0L, 255L))
+                                             std::clamp(std::lround(from + (to - from) * by), 0L, 255L))
                                          << shift;
                             }
                             blended.color = color;
                         }
                     }
-                    moved = moved || blended.x != a[v].x || blended.y != a[v].y || blended.color != a[v].color;
+                    moved = moved || blended.x != a[v].x || blended.y != a[v].y || blended.color != a[v].color ||
+                            blended.u != a[v].u || blended.v != a[v].v;
                     out[v] = blended;
                 }
                 if (moved) {
@@ -8480,14 +8546,14 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                     ++through_moved;
                 }
             }
-            if (tracing_through) through_did[index] = same ? (moved ? 'm' : '=') : 'h';
+            if (tracing_through) through_did[index] = same ? (moved ? (trim ? 't' : 'm') : '=') : 'h';
         } else if (blend_through && index < through_mate.size() && drawn.skinned != kNone &&
                    base.summaries[drawn.first_draw].through) {
             // Without a partner: between the frames, a sprite leaving with what
             // moves around it goes along (sprite_flows); carried on, the newer
             // frame's stay as it drew them.
             if (!ahead && index < through_leaving.size() && through_leaving[index].moving &&
-                moved_sprite(base, drawn, through_leaving[index], s, state)) {
+                moved_sprite(base, drawn, through_leaving[index], through_started ? ramped : s, state)) {
                 ++through_followed;
                 if (tracing_through) through_did[index] = 'f';
                 continue;
@@ -8760,6 +8826,7 @@ void VulkanRenderer::Impl::reset_interpolation() {
     through_backward.clear();
     through_arrival.clear();
     through_arrived.clear();
+    through_trimmed.clear();
     older_picture_valid = newer_picture_valid = false;
     present_clock.reset();
     matcher.forget_motion();

@@ -797,6 +797,23 @@ void sprite_lists() {
     check(leave, "every glyph of a long row leaving goes with the list, its far end too");
     check(enter, "the row coming in goes with the list beside static text of another sheet");
 
+    // A strip of panels sliding right, the first cut by the screen's edge:
+    // its texture coordinates lose the trim as it comes in.
+    const auto slot = [](std::uint64_t key, float x, float u0) {
+        return Sprite{key, 3, x, 136.0f, x - 20.0f, 120.0f, x + 20.0f, 152.0f, 77, u0, 0.0f, 64.0f, 32.0f};
+    };
+    const std::vector<Sprite> strip = {slot(1, 146.0f, 0.0f), slot(1, 250.0f, 0.0f), slot(2, 52.0f, 29.0f)};
+    const std::vector<Sprite> slid_strip = {slot(1, 172.0f, 0.0f), slot(1, 279.0f, 0.0f), slot(3, 63.5f, 0.0f)};
+    std::vector<char> trimmed;
+    check(match_sprites(strip, slid_strip, 48.0f, true, &trimmed) == std::vector<int>({0, 1, 2}) &&
+              trimmed == std::vector<char>({0, 0, 1}),
+          "a panel the screen's edge trims pairs with itself as it slides in");
+    std::vector<Sprite> leaving_dashes = older, coming_dashes = newer;
+    for (Sprite &sprite : leaving_dashes) sprite.shape = 77;
+    for (Sprite &sprite : coming_dashes) sprite.shape = 77;
+    check(match_sprites(leaving_dashes, coming_dashes, 48.0f) == expected,
+          "glyphs of one shape but another cell are not taken for a trim");
+
     check(carry_step(19.0f, 0.0f) == 0.0f && carry_step(10.0f, 12.0f) == 10.0f && carry_step(12.0f, 10.0f) == 10.0f &&
               carry_step(-5.0f, 3.0f) == 0.0f && carry_step(-5.0f, -3.0f) == -3.0f,
           "a sprite is carried on no further than it moved the frame before, and not when it started or turned");

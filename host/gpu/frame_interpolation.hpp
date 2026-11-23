@@ -23,13 +23,20 @@ struct Sprite {
     std::uint32_t texture;
     float x, y;  // the middle of its vertices
     float left{}, top{}, right{}, bottom{};  // their bounds
+    std::uint64_t shape{};  // the key without the texture coordinates; 0: none
+    float u0{}, v0{}, u1{}, v1{};  // the texture coordinates' bounds
 };
 // For each older sprite, its partner in `newer` or -1. With `check_flow`, a
 // pair that moves against what moves around it is given up: a list that
 // scrolls a row loses one row and gains another, and the same glyph in both
 // (a dash, a letter they share) paired across the list and slid through it.
+// Then sprites left over of one shape pair in drawing order, when both
+// frames have as many and their texture coordinates differ only by a trim
+// (one side or one corner moved): a panel the screen's edge cuts changes them
+// as it slides, a glyph or a flipbook's next cell is another sprite.
+// `trimmed`, when given, marks those pairs.
 std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step,
-                               bool check_flow = true);
+                               bool check_flow = true, std::vector<char> *trimmed = nullptr);
 
 // Where a sprite without a partner goes between the frames: with what moves
 // around it, when that moves. A row that scrolls out of a list (or into it)
