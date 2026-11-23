@@ -1604,6 +1604,8 @@ struct VulkanRenderer::Impl {
         std::uint64_t through_moved{};   // through-mode draw calls moved by their vertices
         std::uint64_t through_unpaired{}; // through-mode draw calls with no partner in the newer frame
         std::uint64_t through_held{};     // paired, but changed or moved too far to be the same sprites
+        std::uint64_t through_followed{}; // without a partner, moved with the sprites around them
+        std::uint64_t through_brought{};  // only the newer frame has them, brought in with the sprites around them
         std::uint64_t followed{};        // draw calls without a partner moved with the camera only
         std::uint64_t brought{};         // draw calls only the newer frame has, carried back along the camera
         std::uint32_t rejected{};        // pairs given up: moved too far on their own
@@ -1621,6 +1623,16 @@ struct VulkanRenderer::Impl {
     bool interpolating{};          // the frame being drawn is recorded for drawing again
     bool cycle_active{};           // presents between flips are scheduled
     std::vector<std::uint32_t> through_forward, through_backward;
+    // Through-mode groups without a partner: what moves around them
+    // (interpolation::sprite_flows), by group of the older and the newer frame.
+    std::vector<interpolation::SpriteFlow> through_leaving, through_coming;
+    // How each paired through-mode group of the newer frame moved from the
+    // older one, per vertex: x, y and the colour's four bytes. A carried
+    // present takes the older frame's (from the pair before) to carry no
+    // further than that (interpolation::carry_step). The first step of each
+    // group, or kNone.
+    std::vector<std::uint32_t> through_arrival, through_arrived;
+    std::vector<std::array<float, 6>> through_steps, through_stepped;
     FrameRecord recording_frame;   // the frame the game is drawing
     FrameRecord newer_frame;       // the frame it flipped last
     FrameRecord older_frame;       // the frame before that
@@ -7543,6 +7555,13 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
     frame.valid = true;
     through_forward.clear();
     through_backward.clear();
+    through_leaving.clear();
+    through_coming.clear();
+    // The newer frame's steps become the older frame's.
+    through_arrived.swap(through_arrival);
+    through_stepped.swap(through_steps);
+    through_arrival.clear();
+    through_steps.clear();
     std::swap(older_frame, newer_frame);
     std::swap(newer_frame, recording_frame);
     recording_frame.clear();
@@ -7915,7 +7934,9 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     }();
     // <prefix>_TRACE_THROUGH=N: the 2D draws of the first N frame pairs whose
     // interface moved: each frame's through-mode groups with what the blend
-    // did to them (m moved, = paired and still, h held, u left alone), and
+    // did to them (m moved, = paired and still, h held, u left alone, f
+    // followed what moves around it; the newer frame's "brought" were drawn
+    // in coming with it), and
     // its orthographic draws, which are not blended.
     static const std::uint32_t trace_through = [] {
         const char *text = portablekit::env("TRACE_THROUGH");
@@ -8033,9 +8054,43 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         }
     };
 
+    // Two through-mode groups are the same sprites, moved, when they have the
+    // same state and texture coordinates at every vertex, and no vertex moved
+    // further than max_through_step.
+    const auto same_sprites = [&](const FrameRecord &frame, const ReplayGroup &drawn, const FrameRecord &with,
+                                  const ReplayGroup &next) {
+        // Not same_state(): the lighting block offsets lie in each frame's
+        // own region of the buffer, and a through-mode draw uses none.
+        const DrawState &sa = drawn.state, &sb = next.state;
+        if (!(sa.pipeline == sb.pipeline && sa.texture == sb.texture && sa.palette == sb.palette &&
+              std::memcmp(&sa.viewport, &sb.viewport, sizeof(VkViewport)) == 0 &&
+              std::memcmp(&sa.scissor, &sb.scissor, sizeof(VkRect2D)) == 0 && sa.blend == sb.blend &&
+              std::memcmp(&sa.push, &sb.push, sizeof(PushConstants)) == 0) ||
+            drawn.skinned == kNone || next.skinned == kNone || next.vertex_count != drawn.vertex_count ||
+            drawn.skinned + drawn.vertex_count > frame.skinned.size() ||
+            next.skinned + next.vertex_count > with.skinned.size())
+            return false;
+        const GpuVertex *a = frame.skinned.data() + drawn.skinned;
+        const GpuVertex *b = with.skinned.data() + next.skinned;
+        const float limit = cut_thresholds.max_through_step;
+        for (std::uint32_t v = 0; v < drawn.vertex_count; ++v)
+            if (!(a[v].u == b[v].u && a[v].v == b[v].v && std::fabs(b[v].x - a[v].x) <= limit &&
+                  std::fabs(b[v].y - a[v].y) <= limit))
+                return false;
+        return true;
+    };
+
     // Match in chronological order once per pair. Carried presents use the
     // inverse so that crossing the newer frame cannot change a sprite's mate.
     static const bool no_through_carry = portablekit::env("INTERPOLATION_NO_THROUGH_CARRY") != nullptr;
+    // <prefix>_INTERPOLATION_THROUGH_FULL_CARRY carries sprites on by their
+    // whole last step, as before interpolation::carry_step;
+    // <prefix>_INTERPOLATION_NO_THROUGH_FLOW_CHECK pairs them without the
+    // check against what moves around them; <prefix>_INTERPOLATION_NO_THROUGH_FOLLOW
+    // leaves sprites without a partner where their frame drew them.
+    static const bool full_carry = portablekit::env("INTERPOLATION_THROUGH_FULL_CARRY") != nullptr;
+    static const bool no_flow_check = portablekit::env("INTERPOLATION_NO_THROUGH_FLOW_CHECK") != nullptr;
+    static const bool no_follow = portablekit::env("INTERPOLATION_NO_THROUGH_FOLLOW") != nullptr;
     const bool blend_through = cut_thresholds.through && t > 0.0f && !(ahead && no_through_carry);
     if (blend_through && through_forward.empty() && through_backward.empty()) {
         const auto collect = [](const FrameRecord &frame, std::vector<std::uint32_t> &groups) {
@@ -8058,32 +8113,107 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 // their partners, and only its own kind unpaired.
                 if (!group.vertex_count || group.skinned + group.vertex_count > frame.skinned.size()) continue;
                 float x = 0, y = 0;
+                const GpuVertex &first = frame.skinned[group.skinned];
+                float left = first.x, top = first.y, right = first.x, bottom = first.y;
                 for (std::uint32_t v = 0; v < group.vertex_count; ++v) {
                     const GpuVertex &vertex = frame.skinned[group.skinned + v];
                     mix(std::bit_cast<std::uint32_t>(vertex.u));
                     mix(std::bit_cast<std::uint32_t>(vertex.v));
                     x += vertex.x;
                     y += vertex.y;
+                    left = std::min(left, vertex.x);
+                    top = std::min(top, vertex.y);
+                    right = std::max(right, vertex.x);
+                    bottom = std::max(bottom, vertex.y);
                 }
                 groups.push_back(i);
-                sprites.push_back({hash, frame.summaries[group.first_draw].texture_address,
-                                   x / group.vertex_count, y / group.vertex_count});
+                sprites.push_back({hash, frame.summaries[group.first_draw].texture_address, x / group.vertex_count,
+                                   y / group.vertex_count, left, top, right, bottom});
             }
             return sprites;
         };
         std::vector<std::uint32_t> old_groups, new_groups;
         const auto from = collect(older, old_groups), to = collect(newer, new_groups);
-        const auto mates = interpolation::match_sprites(from, to, cut_thresholds.max_through_step);
+        const auto mates = interpolation::match_sprites(from, to, cut_thresholds.max_through_step, !no_flow_check);
         through_forward.assign(older.groups.size(), kNone);
         through_backward.assign(newer.groups.size(), kNone);
+        through_arrival.assign(newer.groups.size(), kNone);
+        through_steps.clear();
         for (std::size_t i = 0; i < mates.size(); ++i) {
             if (mates[i] < 0) continue;
             const auto previous = old_groups[i], next = new_groups[mates[i]];
             through_forward[previous] = next;
             through_backward[next] = previous;
+            const ReplayGroup &a = older.groups[previous], &b = newer.groups[next];
+            if (!same_sprites(older, a, newer, b)) continue;
+            through_arrival[next] = static_cast<std::uint32_t>(through_steps.size());
+            for (std::uint32_t v = 0; v < b.vertex_count; ++v) {
+                const GpuVertex &was = older.skinned[a.skinned + v], &is = newer.skinned[b.skinned + v];
+                std::array<float, 6> step{is.x - was.x, is.y - was.y};
+                for (std::uint32_t c = 0; c < 4u; ++c)
+                    step[2u + c] = static_cast<float>((is.color >> (8u * c)) & 0xFFu) -
+                                   static_cast<float>((was.color >> (8u * c)) & 0xFFu);
+                through_steps.push_back(step);
+            }
+        }
+        through_leaving.assign(older.groups.size(), interpolation::SpriteFlow{});
+        through_coming.assign(newer.groups.size(), interpolation::SpriteFlow{});
+        if (!no_follow) {
+            std::vector<interpolation::SpriteFlow> leaving, coming;
+            interpolation::sprite_flows(from, to, mates, leaving, coming);
+            for (std::size_t i = 0; i < leaving.size(); ++i) through_leaving[old_groups[i]] = leaving[i];
+            for (std::size_t j = 0; j < coming.size(); ++j) through_coming[new_groups[j]] = coming[j];
         }
     }
     const auto &through_mate = ahead ? through_backward : through_forward;
+    // A sprite moved along with what moves around it, inside the bounds of
+    // that (SpriteFlow::clip), on the target's pixels of the PSP's screen.
+    const auto moved_sprite = [&](const FrameRecord &frame, const ReplayGroup &drawn,
+                                  const interpolation::SpriteFlow &flow, float by, DrawState &state) {
+        const VkDeviceSize at = (scratch_at + 15u) & ~VkDeviceSize{15u};
+        const VkDeviceSize bytes = static_cast<VkDeviceSize>(drawn.vertex_count) * sizeof(GpuVertex);
+        if (drawn.skinned == kNone || drawn.skinned + drawn.vertex_count > frame.skinned.size() ||
+            at + bytes > scratch_end)
+            return false;
+        auto *out = reinterpret_cast<GpuVertex *>(mapped + at);
+        for (std::uint32_t v = 0; v < drawn.vertex_count; ++v) {
+            GpuVertex vertex = frame.skinned[drawn.skinned + v];
+            vertex.x += flow.dx * by;
+            vertex.y += flow.dy * by;
+            out[v] = vertex;
+        }
+        scratch_at = at + bytes;
+        if (flow.clip) {
+            const float sx = static_cast<float>(target_extent.width) / static_cast<float>(kPspWidth);
+            const float sy = static_cast<float>(target_extent.height) / static_cast<float>(kPspHeight);
+            VkRect2D &scissor = state.scissor;
+            const std::int32_t left = std::max(scissor.offset.x, static_cast<std::int32_t>(std::floor(flow.left * sx)));
+            const std::int32_t top = std::max(scissor.offset.y, static_cast<std::int32_t>(std::floor(flow.top * sy)));
+            const std::int32_t right = std::min(scissor.offset.x + static_cast<std::int32_t>(scissor.extent.width),
+                                                static_cast<std::int32_t>(std::ceil(flow.right * sx)));
+            const std::int32_t bottom = std::min(scissor.offset.y + static_cast<std::int32_t>(scissor.extent.height),
+                                                 static_cast<std::int32_t>(std::ceil(flow.bottom * sy)));
+            scissor.offset = {left, top};
+            scissor.extent = {static_cast<std::uint32_t>(std::max(0, right - left)),
+                              static_cast<std::uint32_t>(std::max(0, bottom - top))};
+        }
+        emit(drawn, state, at);
+        return true;
+    };
+    // Sprites only the newer frame has that come in with what moves around
+    // them, in the newer frame's order among the paired ones.
+    std::size_t next_coming = 0u;
+    std::uint64_t through_followed = 0u, through_brought = 0u;
+    const auto bring_coming = [&](std::size_t until) {
+        if (ahead || !blend_through) return;
+        for (; next_coming < until && next_coming < through_coming.size(); ++next_coming) {
+            const interpolation::SpriteFlow &flow = through_coming[next_coming];
+            const ReplayGroup &drawn = newer.groups[next_coming];
+            if (!flow.moving || through_backward[next_coming] != kNone) continue;
+            DrawState state = drawn.state;
+            if (moved_sprite(newer, drawn, flow, t - 1.0f, state)) ++through_brought;
+        }
+    };
 
     replay_regions = 0u;
     // What the base frame draws after its last 3D draw is laid over the scene:
@@ -8275,70 +8405,95 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
 
         const auto index = static_cast<std::size_t>(&drawn - base.groups.data());
         if (blend_through && index < through_mate.size() && through_mate[index] != kNone) {
-            // The same sprites, moved: every vertex keeps its texture
-            // coordinates and stays within max_through_step. Only x, y and the
-            // colour are blended; w and the normal carry a sprite's texel bounds.
+            // The same sprites, moved (same_sprites). Only x, y and the colour
+            // are blended; w and the normal carry a sprite's texel bounds.
             const ReplayGroup &next = other.groups[through_mate[index]];
-            const GpuVertex *a = base.skinned.data() + drawn.skinned;
-            const GpuVertex *b = other.skinned.data() + next.skinned;
-            const float limit = cut_thresholds.max_through_step;
-            // Not same_state(): the lighting block offsets lie in each frame's
-            // own region of the buffer, and a through-mode draw uses none.
-            const DrawState &sa = drawn.state, &sb = next.state;
-            const bool alike = sa.pipeline == sb.pipeline && sa.texture == sb.texture && sa.palette == sb.palette &&
-                               std::memcmp(&sa.viewport, &sb.viewport, sizeof(VkViewport)) == 0 &&
-                               std::memcmp(&sa.scissor, &sb.scissor, sizeof(VkRect2D)) == 0 && sa.blend == sb.blend &&
-                               std::memcmp(&sa.push, &sb.push, sizeof(PushConstants)) == 0;
-            bool same = alike && next.vertex_count == drawn.vertex_count &&
-                        drawn.skinned + drawn.vertex_count <= base.skinned.size() &&
-                        next.skinned + next.vertex_count <= other.skinned.size();
-            bool moved = false;
-            for (std::uint32_t v = 0; same && v < drawn.vertex_count; ++v) {
-                same = a[v].u == b[v].u && a[v].v == b[v].v && std::fabs(b[v].x - a[v].x) <= limit &&
-                       std::fabs(b[v].y - a[v].y) <= limit;
-                moved = moved || a[v].x != b[v].x || a[v].y != b[v].y || a[v].color != b[v].color;
+            if (!ahead) bring_coming(through_mate[index]);
+            const bool same = same_sprites(base, drawn, other, next);
+            // Carried on past the newer frame (`ahead`: a the newer frame, b
+            // the older), each coordinate goes as far as it moved this frame
+            // and the frame before alike (carry_step): a step of a list or a
+            // cursor that stops is not carried past where it stopped.
+            const std::array<float, 6> *before = nullptr;
+            if (ahead && !full_carry) {
+                const std::uint32_t was = through_mate[index];
+                const std::uint32_t first = was < through_arrived.size() ? through_arrived[was] : kNone;
+                if (first != kNone && first + drawn.vertex_count <= through_stepped.size())
+                    before = through_stepped.data() + first;
             }
             const VkDeviceSize at = (scratch_at + 15u) & ~VkDeviceSize{15u};
             const VkDeviceSize bytes = static_cast<VkDeviceSize>(drawn.vertex_count) * sizeof(GpuVertex);
-            if (!same) ++through_held;
-            if (tracing_through) through_did[index] = same ? (moved ? 'm' : '=') : 'h';
-            if (same && moved && at + bytes <= scratch_end) {
+            const GpuVertex *a = same ? base.skinned.data() + drawn.skinned : nullptr;
+            const GpuVertex *b = same ? other.skinned.data() + next.skinned : nullptr;
+            bool differ = false;
+            for (std::uint32_t v = 0; same && !(ahead && !full_carry && before == nullptr) && v < drawn.vertex_count; ++v)
+                differ = differ || a[v].x != b[v].x || a[v].y != b[v].y || a[v].color != b[v].color;
+            bool moved = false;
+            if (!same) {
+                ++through_held;
+            } else if (differ && at + bytes <= scratch_end) {
                 auto *out = reinterpret_cast<GpuVertex *>(mapped + at);
                 for (std::uint32_t v = 0; v < drawn.vertex_count; ++v) {
-                    // A scrolling sprite keeps moving for the full presentation
-                    // interval, including the second half of a carried frame.
                     GpuVertex blended = a[v];
-                    blended.x += (b[v].x - blended.x) * s;
-                    blended.y += (b[v].y - blended.y) * s;
-                    // A fade is the vertex colour's alpha stepping each frame;
-                    // carried on, it would step past the range.
-                    if (a[v].color != b[v].color) {
+                    if (ahead && !full_carry) {
+                        const std::array<float, 6> step = before != nullptr ? before[v] : std::array<float, 6>{};
+                        blended.x += interpolation::carry_step(a[v].x - b[v].x, step[0]) * -s;
+                        blended.y += interpolation::carry_step(a[v].y - b[v].y, step[1]) * -s;
                         std::uint32_t color = 0u;
-                        for (std::uint32_t shift = 0u; shift < 32u; shift += 8u) {
-                            const float from = static_cast<float>((a[v].color >> shift) & 0xFFu);
-                            const float to = static_cast<float>((b[v].color >> shift) & 0xFFu);
-                            color |= static_cast<std::uint32_t>(std::clamp(std::lround(from + (to - from) * s), 0L, 255L))
-                                     << shift;
+                        for (std::uint32_t c = 0u; c < 4u; ++c) {
+                            const float from = static_cast<float>((a[v].color >> (8u * c)) & 0xFFu);
+                            const float to = static_cast<float>((b[v].color >> (8u * c)) & 0xFFu);
+                            const float carried = from + interpolation::carry_step(from - to, step[2u + c]) * -s;
+                            color |= static_cast<std::uint32_t>(std::clamp(std::lround(carried), 0L, 255L)) << (8u * c);
                         }
                         blended.color = color;
+                    } else {
+                        blended.x += (b[v].x - blended.x) * s;
+                        blended.y += (b[v].y - blended.y) * s;
+                        // A fade is the vertex colour's alpha stepping each frame;
+                        // carried on, it would step past the range.
+                        if (a[v].color != b[v].color) {
+                            std::uint32_t color = 0u;
+                            for (std::uint32_t shift = 0u; shift < 32u; shift += 8u) {
+                                const float from = static_cast<float>((a[v].color >> shift) & 0xFFu);
+                                const float to = static_cast<float>((b[v].color >> shift) & 0xFFu);
+                                color |= static_cast<std::uint32_t>(
+                                             std::clamp(std::lround(from + (to - from) * s), 0L, 255L))
+                                         << shift;
+                            }
+                            blended.color = color;
+                        }
                     }
+                    moved = moved || blended.x != a[v].x || blended.y != a[v].y || blended.color != a[v].color;
                     out[v] = blended;
                 }
-                scratch_at = at + bytes;
-                vertex_base = at;
-                ++through_moved;
+                if (moved) {
+                    scratch_at = at + bytes;
+                    vertex_base = at;
+                    ++through_moved;
+                }
             }
-        }
-        if (blend_through && index < through_mate.size() && through_mate[index] == kNone && drawn.skinned != kNone &&
+            if (tracing_through) through_did[index] = same ? (moved ? 'm' : '=') : 'h';
+        } else if (blend_through && index < through_mate.size() && drawn.skinned != kNone &&
                    base.summaries[drawn.first_draw].through) {
+            // Without a partner: between the frames, a sprite leaving with what
+            // moves around it goes along (sprite_flows); carried on, the newer
+            // frame's stay as it drew them.
+            if (!ahead && index < through_leaving.size() && through_leaving[index].moving &&
+                moved_sprite(base, drawn, through_leaving[index], s, state)) {
+                ++through_followed;
+                if (tracing_through) through_did[index] = 'f';
+                continue;
+            }
             ++through_unpaired;
             if (tracing_through) through_did[index] = 'u';
         }
         emit(drawn, state, vertex_base);
     }
     bring_newer(newer.groups.size());
+    bring_coming(through_coming.size());
     vkCmdEndRenderPass(commands);
-    if (tracing_through && through_moved + through_unpaired + through_held != 0u) {
+    if (tracing_through && through_moved + through_unpaired + through_held + through_followed + through_brought != 0u) {
         traced_moment = static_cast<std::int64_t>(newer.moment_us);
         ++traced_pairs;
         const auto centre = [](const FrameRecord &frame, const ReplayGroup &drawn) {
@@ -8373,11 +8528,19 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                             const auto [mx, my] = centre(other, other.groups[mate]);
                             std::printf(" -> g%u at %.1f,%.1f", mate, static_cast<double>(mx), static_cast<double>(my));
                         }
+                        const std::vector<interpolation::SpriteFlow> &flows = ahead ? through_coming : through_leaving;
+                        if (i < flows.size() && flows[i].moving)
+                            std::printf(" flow %.1f,%.1f%s", static_cast<double>(flows[i].dx),
+                                        static_cast<double>(flows[i].dy), flows[i].clip ? " clipped" : "");
                         std::printf("\n");
                     } else {
-                        std::printf("[through]  other g%zu n%u tex %08x uv %.0f,%.0f at %.1f,%.1f\n", i, drawn.vertex_count,
+                        std::printf("[through]  other g%zu n%u tex %08x uv %.0f,%.0f at %.1f,%.1f", i, drawn.vertex_count,
                                     summary.texture_address, static_cast<double>(first.u), static_cast<double>(first.v),
                                     static_cast<double>(x), static_cast<double>(y));
+                        if (!ahead && i < through_coming.size() && through_coming[i].moving && through_backward[i] == kNone)
+                            std::printf(" brought, flow %.1f,%.1f%s", static_cast<double>(through_coming[i].dx),
+                                        static_cast<double>(through_coming[i].dy), through_coming[i].clip ? " clipped" : "");
+                        std::printf("\n");
                     }
                 } else if (summary.transformed && !summary.eligible) {
                     std::printf("[through]  %s ortho g%zu count %u tex %08x vtx %08x world %.1f,%.1f,%.1f\n",
@@ -8394,6 +8557,8 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     interpolation_stats.through_moved += through_moved;
     interpolation_stats.through_unpaired += through_unpaired;
     interpolation_stats.through_held += through_held;
+    interpolation_stats.through_followed += through_followed;
+    interpolation_stats.through_brought += through_brought;
     interpolation_stats.followed += followed;
     interpolation_stats.brought += brought;
 }
@@ -8446,14 +8611,17 @@ void VulkanRenderer::Impl::report_interpolation() {
         std::printf("[interp] guards: %u pairs moved too far on their own (%u with the same mesh drawn more than "
                     "once), own motion kept up to %.1f units; %.0f draw calls a blend followed the camera only; "
                     "%.0f brought back from the newer frame; %.0f texture offsets a blend held (flipbook steps); "
-                    "%.1f through-mode draw calls a blend moved, %.1f without a partner, %.1f held\n",
+                    "%.1f through-mode draw calls a blend moved, %.1f without a partner, %.1f held, %.1f followed "
+                    "what moves around them, %.1f brought in with it\n",
                     stats.rejected, stats.rejected_shared, static_cast<double>(stats.max_own_motion),
                     stats.blended != 0u ? static_cast<double>(stats.followed) / stats.blended : 0.0,
                     stats.blended != 0u ? static_cast<double>(stats.brought) / stats.blended : 0.0,
                     stats.blended != 0u ? static_cast<double>(stats.flipbook_steps) / stats.blended : 0.0,
                     stats.blended != 0u ? static_cast<double>(stats.through_moved) / stats.blended : 0.0,
                     stats.blended != 0u ? static_cast<double>(stats.through_unpaired) / stats.blended : 0.0,
-                    stats.blended != 0u ? static_cast<double>(stats.through_held) / stats.blended : 0.0);
+                    stats.blended != 0u ? static_cast<double>(stats.through_held) / stats.blended : 0.0,
+                    stats.blended != 0u ? static_cast<double>(stats.through_followed) / stats.blended : 0.0,
+                    stats.blended != 0u ? static_cast<double>(stats.through_brought) / stats.blended : 0.0);
         std::fflush(stdout);
     }
     const perf::Summary &summary = perf::last_second();
@@ -8577,6 +8745,10 @@ void VulkanRenderer::Impl::reset_interpolation() {
     recording_frame.clear();
     newer_frame.clear();
     older_frame.clear();
+    through_forward.clear();
+    through_backward.clear();
+    through_arrival.clear();
+    through_arrived.clear();
     older_picture_valid = newer_picture_valid = false;
     present_clock.reset();
     matcher.forget_motion();

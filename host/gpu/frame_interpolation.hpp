@@ -21,9 +21,43 @@ using Matrix = std::array<float, 16>;  // column-major, as in DrawCall
 struct Sprite {
     std::uint64_t key;
     std::uint32_t texture;
-    float x, y;
+    float x, y;  // the middle of its vertices
+    float left{}, top{}, right{}, bottom{};  // their bounds
 };
-std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step);
+// For each older sprite, its partner in `newer` or -1. With `check_flow`, a
+// pair that moves against what moves around it is given up: a list that
+// scrolls a row loses one row and gains another, and the same glyph in both
+// (a dash, a letter they share) paired across the list and slid through it.
+std::vector<int> match_sprites(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, float step,
+                               bool check_flow = true);
+
+// Where a sprite without a partner goes between the frames: with what moves
+// around it, when that moves. A row that scrolls out of a list (or into it)
+// goes with the list, kept inside the bounds of the list's sprites around it
+// so that it slides out of view at the list's edge rather than over what is
+// beyond. A sprite that is not near enough sprites moving alike stays put.
+struct SpriteFlow {
+    float dx{}, dy{};  // from the older frame to the newer one
+    float left{}, top{}, right{}, bottom{};
+    bool moving{};
+    bool clip{};  // keep it inside the bounds above
+};
+// For the sprites `mates` leaves without a partner. A sprite of the older
+// frame and one of the newer frame that the motion puts in the same place
+// are one sprite changing its picture: the older one goes along unclipped
+// and the newer one is left out until its frame.
+void sprite_flows(const std::vector<Sprite> &older, const std::vector<Sprite> &newer, const std::vector<int> &mates,
+                  std::vector<SpriteFlow> &older_flows, std::vector<SpriteFlow> &newer_flows);
+
+// How far a sprite's coordinate is carried on past the newer frame, per game
+// frame: no further than it moved in the frame before, and not at all when it
+// started moving or turned back. An interface moves in steps (a list's row, a
+// cursor), and carried on in full each step overshot, then snapped back.
+[[nodiscard]] inline float carry_step(float step, float previous) noexcept {
+    if (step > 0.0f && previous > 0.0f) return step < previous ? step : previous;
+    if (step < 0.0f && previous < 0.0f) return step > previous ? step : previous;
+    return 0.0f;
+}
 
 // What matching and blending need to know about one draw.
 struct DrawSummary {
@@ -172,9 +206,13 @@ struct CutThresholds {
     // coordinates, with no matrix to blend, so a sprite that moves is moved
     // by its vertices. A draw call is paired with the one of the other
     // frame that has the same state, texture, size and texture coordinates.
-    // Nearby sprites on the same sheet help resolve repeated glyphs.
-    // Each vertex must stay within `max_through_step` pixels per axis on
-    // the 480x272 screen. Unmatched draws keep their recorded vertices. Off
+    // Nearby sprites on the same sheet help resolve repeated glyphs, and a
+    // pair that moves against what moves around it is given up
+    // (match_sprites). Each vertex must stay within `max_through_step`
+    // pixels per axis on the 480x272 screen. Draws without a partner go
+    // with what moves around them (sprite_flows) or keep their recorded
+    // vertices. Carried past the newer frame, a sprite goes no further than
+    // it moved the frame before (carry_step). Off
     // (<prefix>_INTERPOLATION_NO_THROUGH turns it off where a game set it),
     // the interface is shown as each frame drew it.
     bool through{false};

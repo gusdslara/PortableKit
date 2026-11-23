@@ -676,6 +676,89 @@ void adaptive_frame() {
     check(clock.frame_us() == 2 * vblank, "one long frame alone changes nothing");
 }
 
+// A glyph 6 pixels wide and 12 high, its middle on the row's line `y`.
+Sprite glyph(std::uint64_t key, float x, float y) { return {key, 7, x + 3.0f, y, x, y - 6.0f, x + 6.0f, y + 6.0f}; }
+
+// One row of glyphs, a key each, from x 11 every 6 pixels.
+void row(std::vector<Sprite> &out, std::initializer_list<std::uint64_t> keys, float y) {
+    float x = 11.0f;
+    for (const std::uint64_t key : keys) {
+        out.push_back(glyph(key, x, y));
+        x += 6.0f;
+    }
+}
+
+// A list of three rows 19 pixels apart that scrolls a row in one frame, as
+// the briefing's area list does: the top row leaves, a row comes in at the
+// bottom, and the glyphs the two share are 38 pixels apart.
+void sprite_lists() {
+    constexpr std::uint64_t D = 100;  // a dash
+    std::vector<Sprite> older, newer;
+    row(older, {D, D, D, D, D, D, D}, 202.0f);
+    row(older, {'P', 'R', 'I', 'S', 'O', 'N'}, 221.0f);
+    row(older, {'T', 'O', 'W', 'N'}, 240.0f);
+    row(newer, {'P', 'R', 'I', 'S', 'O', 'N'}, 202.0f);
+    row(newer, {'T', 'O', 'W', 'N'}, 221.0f);
+    row(newer, {D, D, D, D, D, D, D}, 240.0f);
+    const std::vector<int> expected = {-1, -1, -1, -1, -1, -1, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const std::vector<int> mates = match_sprites(older, newer, 48.0f);
+    check(mates == expected, "a scrolled list's leaving dashes do not pair with the dashes coming in");
+    check(match_sprites(older, newer, 48.0f, false)[0] == 10, "without the flow check they did");
+
+    std::vector<SpriteFlow> leaving, coming;
+    sprite_flows(older, newer, mates, leaving, coming);
+    check(leaving[0].moving && leaving[0].clip && near(leaving[0].dy, -19.0f) && near(leaving[0].dx, 0.0f) &&
+              near(leaving[0].top, 196.0f),
+          "the leaving row goes with the list and is kept below the list's top");
+    check(coming[10].moving && coming[10].clip && near(coming[10].dy, -19.0f) && near(coming[10].bottom, 246.0f),
+          "the row coming in goes with the list and is kept above the list's bottom");
+    check(!coming[0].moving && !leaving[7].moving, "paired glyphs have no flow of their own");
+
+    // A glyph only the leaving and the coming row have, once each.
+    std::vector<Sprite> a, b;
+    row(a, {'Q', 'A', 'B'}, 202.0f);
+    row(a, {'C', 'D', 'E'}, 221.0f);
+    row(a, {'F', 'G', 'H'}, 240.0f);
+    row(b, {'C', 'D', 'E'}, 202.0f);
+    row(b, {'F', 'G', 'H'}, 221.0f);
+    row(b, {'Q', 'X', 'Y'}, 240.0f);
+    check(match_sprites(a, b, 48.0f) == std::vector<int>({-1, -1, -1, 0, 1, 2, 3, 4, 5}),
+          "a glyph the leaving and the coming row share once does not cross the list");
+
+    // A cursor that moves over text standing still keeps its partner.
+    std::vector<Sprite> text, moved;
+    row(text, {1, 2, 3, 4, 5}, 100.0f);
+    text.push_back(glyph(50, 11.0f, 112.0f));
+    row(moved, {1, 2, 3, 4, 5}, 100.0f);
+    moved.push_back(glyph(50, 31.0f, 112.0f));
+    check(match_sprites(text, moved, 48.0f) == std::vector<int>({0, 1, 2, 3, 4, 5}),
+          "a cursor moving over still text keeps its partner");
+    std::vector<SpriteFlow> gone, come;
+    std::vector<Sprite> blink = text;
+    blink.push_back(glyph(60, 41.0f, 112.0f));
+    sprite_flows(blink, moved, match_sprites(blink, moved, 48.0f), gone, come);
+    check(!gone[6].moving, "a sprite that blinks off beside still text stays where it was");
+
+    // A sprite that changes its picture while its panel moves.
+    std::vector<Sprite> panel, slid;
+    row(panel, {1, 2, 3, 9}, 100.0f);
+    row(slid, {1, 2, 3, 10}, 100.0f);
+    for (Sprite &sprite : slid) {
+        sprite.x += 5.0f;
+        sprite.left += 5.0f;
+        sprite.right += 5.0f;
+    }
+    const std::vector<int> panel_mates = match_sprites(panel, slid, 48.0f);
+    sprite_flows(panel, slid, panel_mates, gone, come);
+    check(panel_mates == std::vector<int>({0, 1, 2, -1}) && gone[3].moving && !gone[3].clip && near(gone[3].dx, 5.0f) &&
+              !come[3].moving,
+          "a sprite changing its picture in a moving panel goes along whole, its new picture waits");
+
+    check(carry_step(19.0f, 0.0f) == 0.0f && carry_step(10.0f, 12.0f) == 10.0f && carry_step(12.0f, 10.0f) == 10.0f &&
+              carry_step(-5.0f, 3.0f) == 0.0f && carry_step(-5.0f, -3.0f) == -3.0f,
+          "a sprite is carried on no further than it moved the frame before, and not when it started or turned");
+}
+
 int main() {
     // Repeated glyphs scroll past the previous positions of their neighbors.
     // The stationary copy of the same text in another panel has its own motion.
@@ -691,6 +774,7 @@ int main() {
     check(match_sprites({{1, 7, 0, 0}}, {{1, 7, 47, 47}}, 48) == std::vector<int>({0}) &&
           match_sprites({{1, 7, 0, 0}}, {{1, 7, 49, 0}}, 48) == std::vector<int>({-1}),
           "diagonal sprite movement uses the same per-axis guard as vertex replay");
+    sprite_lists();
     blending();
     adaptive_frame();
     rigid();
