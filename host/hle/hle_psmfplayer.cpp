@@ -18,6 +18,7 @@
 #include "audio/atrac_decoder.hpp"
 #include "movie/avc_decoder.hpp"
 #include "movie/psmf_demuxer.hpp"
+#include "movie/psmf_header.hpp"
 
 #include "psprecomp/common.hpp"
 
@@ -34,6 +35,13 @@
 
 namespace portablekit {
 namespace {
+
+std::int64_t read_movie(const std::string &path, std::uint64_t offset, std::span<std::uint8_t> out) {
+    if (const auto read = game().read_movie) {
+        if (const auto count = read(path, offset, out)) return static_cast<std::int64_t>(*count);
+    }
+    return read_guest_file(path, offset, out.data(), out.size());
+}
 
 namespace player_error {
 inline constexpr std::uint32_t kInvalidStatus = 0x80616001u;
@@ -66,7 +74,6 @@ constexpr std::uint32_t kPixel5551 = 1u;
 constexpr std::uint32_t kPixel4444 = 2u;
 constexpr std::uint32_t kPixel8888 = 3u;
 
-constexpr std::uint32_t kPsmfMagic = 0x464D5350u;  // "PSMF"
 constexpr std::uint32_t kAudioSamples = 2048u;
 constexpr std::uint32_t kAudioOutBytes = kAudioSamples * 4u;
 constexpr std::uint32_t kMinimumBuffer = 0x00285800u;
@@ -82,10 +89,12 @@ bool trace_psmf() {
     return enabled;
 }
 
-std::uint32_t be32(const std::uint8_t *bytes) {
-    return (static_cast<std::uint32_t>(bytes[0]) << 24u) | (static_cast<std::uint32_t>(bytes[1]) << 16u) |
-           (static_cast<std::uint32_t>(bytes[2]) << 8u) | bytes[3];
-}
+struct Stream {
+    std::uint32_t offset{}; // first pack, from the start of the file
+    std::uint32_t size{};
+    std::uint32_t read{};
+    movie::PsmfDemuxer demuxer;
+};
 
 struct Player {
     std::uint32_t status{kInit};
@@ -96,16 +105,15 @@ struct Player {
 
     // The movie, from its header.
     std::string path;
-    std::uint64_t stream_offset{};  // the first pack, from the start of the file
-    std::uint64_t stream_size{};
+    Stream stream;
+    std::optional<Stream> replacement_audio;
+    std::span<const MovieAudioSyncPoint> audio_sync;
     std::uint32_t width{};
     std::uint32_t height{};
     std::uint32_t video_streams{};
     std::uint32_t audio_streams{};
 
     // Playing it.
-    std::uint64_t read{};  // bytes of the stream demultiplexed
-    std::unique_ptr<movie::PsmfDemuxer> demuxer;
     std::unique_ptr<movie::AvcDecoder> video;
     std::unique_ptr<audio::AtracDecoder> audio;
     std::optional<movie::Picture> picture;        // the picture on show
@@ -147,8 +155,12 @@ void finish_traced(AllegrexContext &ctx, const char *name, std::uint32_t result,
 
 // Starts reading the movie from its first pack.
 void rewind(Player &player) {
-    player.read = 0u;
-    player.demuxer = std::make_unique<movie::PsmfDemuxer>();
+    player.stream.read = 0u;
+    player.stream.demuxer.reset();
+    if (player.replacement_audio) {
+        player.replacement_audio->read = 0u;
+        player.replacement_audio->demuxer.reset();
+    }
     player.video = std::make_unique<movie::AvcDecoder>();
     (void)player.video->open();
     player.audio = std::make_unique<audio::AtracDecoder>();
@@ -164,23 +176,39 @@ void rewind(Player &player) {
 }
 
 // Feeds the demultiplexer until `ready` holds or the stream is used up.
-template <typename Ready> void feed(Player &player, Ready ready) {
+template <typename Read, typename Ready>
+void feed(Stream &stream, Read read, Ready ready, movie::PsmfDemuxer::Streams streams) {
     std::vector<std::uint8_t> packs;
-    while (!ready() && player.read < player.stream_size) {
-        const std::uint64_t left = player.stream_size - player.read;
-        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(left, kReadPacks * movie::kPackSize));
+    while (!ready() && stream.read < stream.size) {
+        const auto size = std::min<std::size_t>(stream.size - stream.read, kReadPacks * movie::kPackSize);
         packs.resize(size);
-        const std::int64_t count = read_guest_file(player.path, player.stream_offset + player.read, packs.data(), size);
-        if (count <= 0) {
-            player.read = player.stream_size;
-            break;
-        }
-        for (std::size_t at = 0; at + movie::kPackSize <= static_cast<std::size_t>(count); at += movie::kPackSize)
-            (void)player.demuxer->push_pack(std::span<const std::uint8_t>(packs.data() + at, movie::kPackSize));
-        player.read += static_cast<std::uint64_t>(count);
-        if (static_cast<std::size_t>(count) < size) player.read = player.stream_size;
+        const auto count = read(std::uint64_t(stream.offset) + stream.read, std::span(packs));
+        for (std::size_t at = 0; at + movie::kPackSize <= count; at += movie::kPackSize)
+            (void)stream.demuxer.push_pack(std::span(packs).subspan(at, movie::kPackSize), streams);
+        stream.read = count < size ? stream.size : stream.read + static_cast<std::uint32_t>(size);
     }
-    if (player.read >= player.stream_size) player.demuxer->end_of_stream();
+    if (stream.read >= stream.size) stream.demuxer.end_of_stream();
+}
+
+void feed_movie(Player &player, auto ready) {
+    using Streams = movie::PsmfDemuxer::Streams;
+    feed(player.stream, [&](std::uint64_t offset, std::span<std::uint8_t> out) {
+        const auto count = read_movie(player.path, offset, out);
+        return count > 0 ? std::min<std::size_t>(count, out.size()) : 0u;
+    }, ready, player.replacement_audio ? Streams::Video : Streams::Both);
+}
+
+movie::PsmfDemuxer &feed_audio(Player &player) {
+    auto &demuxer = player.replacement_audio ? player.replacement_audio->demuxer : player.stream.demuxer;
+    const auto ready = [&] { return demuxer.audio_ready(); };
+    if (player.replacement_audio) {
+        feed(*player.replacement_audio, [&](std::uint64_t offset, std::span<std::uint8_t> out) {
+            return std::min(game().read_movie_audio(player.path, offset, out).value_or(0), out.size());
+        }, ready, movie::PsmfDemuxer::Streams::Audio);
+    } else {
+        feed_movie(player, ready);
+    }
+    return demuxer;
 }
 
 // Where the movie is now, 90 kHz from its start: the audio handed out once
@@ -191,14 +219,24 @@ std::int64_t clock_pts(const Player &player) {
     return static_cast<std::int64_t>(kernel().now_us() - player.start_us) * kTicksPerSecond / 1'000'000;
 }
 
+std::int64_t video_clock_pts(std::span<const MovieAudioSyncPoint> sync, std::int64_t audio_pts) {
+    if (sync.empty()) return audio_pts;
+    for (std::size_t i = 1; i < sync.size(); ++i) {
+        const auto &from = sync[i - 1], &to = sync[i];
+        if (audio_pts <= to.audio_pts)
+            return from.video_pts + (audio_pts - from.audio_pts) * (to.video_pts - from.video_pts) /
+                                        (to.audio_pts - from.audio_pts);
+    }
+    return sync.back().video_pts + audio_pts - sync.back().audio_pts;
+}
+
 // Decodes pictures until the one on show is the latest that is due. The first
 // picture is shown as soon as there is one.
-void advance_video(Player &player) {
-    const std::int64_t now = clock_pts(player);
+void advance_video(Player &player, std::int64_t now) {
     for (;;) {
         if (!player.next_video) {
-            feed(player, [&] { return player.demuxer->video_ready(); });
-            player.next_video = player.demuxer->pop_video();
+            feed_movie(player, [&] { return player.stream.demuxer.video_ready(); });
+            player.next_video = player.stream.demuxer.pop_video();
             if (!player.next_video) {
                 movie::Picture last;
                 if (player.video->drain(last)) player.picture = std::move(last);
@@ -280,25 +318,45 @@ void check_end(Player &player) {
 // the picture size.
 std::uint32_t set_psmf(Player &player, const std::string &path) {
     std::array<std::uint8_t, movie::kPackSize> header{};
-    const std::int64_t count = read_guest_file(path, 0u, header.data(), header.size());
+    const std::int64_t count = read_movie(path, 0u, header);
     if (count < 0x90) return player_error::kIllegalArgument;
-    if ((static_cast<std::uint32_t>(header[0]) | (header[1] << 8u) | (header[2] << 16u) |
-         (static_cast<std::uint32_t>(header[3]) << 24u)) != kPsmfMagic)
-        return player_error::kIllegalArgument;
+    const auto original = movie::parse_psmf_header(std::span(header).first(std::min<std::size_t>(count, header.size())));
+    if (!original) return player_error::kIllegalArgument;
     player.path = path;
-    player.stream_offset = be32(&header[0x08]);
-    player.stream_size = be32(&header[0x0C]);
-    const std::uint32_t streams = (static_cast<std::uint32_t>(header[0x80]) << 8u) | header[0x81];
-    if (streams > 128u) return player_error::kIllegalArgument;
+    player.stream.offset = original->header_size;
+    player.stream.size = original->stream_size;
+    player.replacement_audio.reset();
+    player.audio_sync = {};
     player.video_streams = 0u;
     player.audio_streams = 0u;
-    for (std::uint32_t i = 0; i < streams && 0x82u + i * 16u + 16u <= header.size(); ++i) {
-        const std::uint8_t id = header[0x82u + i * 16u];
-        if ((id & 0xE0u) == 0xE0u) ++player.video_streams;
-        else if (id == 0xBDu) ++player.audio_streams;
+    for (const auto &stream : original->streams) {
+        if ((stream.stream_id & 0xE0u) == 0xE0u) ++player.video_streams;
+        else if (stream.stream_id == 0xBDu) ++player.audio_streams;
     }
     player.width = header[0x8E] * 16u;
     player.height = header[0x8F] * 16u;
+    // Require the same first private audio stream and either shared timing or
+    // timing anchors supplied for this specific pair of versions.
+    if (player.audio_streams == 1u && game().read_movie_audio &&
+        game().read_movie_audio(path, 0, header).value_or(0) == header.size()) {
+        const auto donor = movie::parse_psmf_header(header);
+        if (donor && donor->start_time == original->start_time &&
+            donor->header_size >= movie::kPackSize && donor->stream_size >= movie::kPackSize &&
+            std::any_of(donor->streams.begin(), donor->streams.end(), [](const movie::PsmfStream &stream) {
+                return stream.type() == 1 && stream.channel() == 0;
+            })) {
+            if (const auto sync = game().movie_audio_sync;
+                sync && original->end_time > original->start_time && donor->end_time > donor->start_time) {
+                player.audio_sync = sync(path, original->end_time - original->start_time,
+                                         donor->end_time - donor->start_time);
+            }
+            if (donor->end_time == original->end_time || !player.audio_sync.empty()) {
+                player.replacement_audio.emplace();
+                player.replacement_audio->offset = donor->header_size;
+                player.replacement_audio->size = donor->stream_size;
+            }
+        }
+    }
     return 0u;
 }
 
@@ -346,7 +404,8 @@ void register_player(HleRegistrar &hle) {
         if (result == 0u) player->status = kStandby;
         std::ostringstream details;
         details << path << " " << player->width << "x" << player->height << " video=" << player->video_streams
-                << " audio=" << player->audio_streams << " size=" << player->stream_size;
+                << " audio=" << player->audio_streams << " size=" << player->stream.size;
+        if (player->replacement_audio) details << " alternate audio";
         finish_traced(ctx, "scePsmfPlayerSetPsmf", result, details.str(), 2u);
     };
     hle.add("scePsmfPlayer", "scePsmfPlayerSetPsmf", set);
@@ -429,7 +488,8 @@ void register_player(HleRegistrar &hle) {
             finish_traced(ctx, "scePsmfPlayerGetVideoData", player_error::kIllegalArgument, {}, 2u);
             return;
         }
-        if (player->play_mode != kModePause) advance_video(*player);
+        if (player->play_mode != kModePause)
+            advance_video(*player, video_clock_pts(player->audio_sync, clock_pts(*player)));
         if (!player->picture) {
             finish_traced(ctx, "scePsmfPlayerGetVideoData", player_error::kNoMoreData, "no picture yet", 2u);
             return;
@@ -457,17 +517,17 @@ void register_player(HleRegistrar &hle) {
             finish_traced(ctx, "scePsmfPlayerGetAudioData", player_error::kNoMoreData, {}, 2u);
             return;
         }
-        feed(*player, [&] { return player->demuxer->audio_ready(); });
-        const auto unit = player->demuxer->pop_audio();
+        auto &demuxer = feed_audio(*player);
+        const auto unit = demuxer.pop_audio();
         std::vector<std::int16_t> samples(static_cast<std::size_t>(kAudioSamples) * 2u, 0);
         if (!unit) {
             player->audio_ended = true;
             finish_traced(ctx, "scePsmfPlayerGetAudioData", player_error::kNoMoreData, "end", 2u);
             return;
         }
-        if (!player->audio->is_open() && player->demuxer->audio_frame_size() > movie::kAtracFrameHeader)
-            (void)player->audio->open(audio::AtracCodec::Atrac3Plus, std::max(player->demuxer->audio_channels(), 1u),
-                                      static_cast<unsigned>(player->demuxer->audio_frame_size() - movie::kAtracFrameHeader),
+        if (!player->audio->is_open() && demuxer.audio_frame_size() > movie::kAtracFrameHeader)
+            (void)player->audio->open(audio::AtracCodec::Atrac3Plus, std::max(demuxer.audio_channels(), 1u),
+                                      static_cast<unsigned>(demuxer.audio_frame_size() - movie::kAtracFrameHeader),
                                       {});
         const bool decoded = player->audio->is_open() && player->audio->decode(unit->data, samples.data()) != 0u;
         std::vector<std::uint8_t> bytes(samples.size() * 2u);

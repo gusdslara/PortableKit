@@ -31,10 +31,12 @@ struct AccessUnit {
 // stream's fixed frame rate.
 class PsmfDemuxer {
 public:
+    enum class Streams { Both, Video, Audio };
+
     void reset();
 
     // Adds one pack. Returns false if it is not a program stream pack.
-    bool push_pack(std::span<const std::uint8_t> pack);
+    bool push_pack(std::span<const std::uint8_t> pack, Streams streams = Streams::Both);
     // No more packs will come: the last picture is complete.
     void end_of_stream();
 

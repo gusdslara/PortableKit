@@ -27,7 +27,7 @@ constexpr std::uint32_t kAudioSampleRate = 44'100u;
 
 void PsmfDemuxer::reset() { *this = PsmfDemuxer{}; }
 
-bool PsmfDemuxer::push_pack(std::span<const std::uint8_t> pack) {
+bool PsmfDemuxer::push_pack(std::span<const std::uint8_t> pack, Streams streams) {
     if (pack.size() < 14u || pack[0] != 0u || pack[1] != 0u || pack[2] != 1u || pack[3] != kPackStart) return false;
     std::size_t offset = 14u + (pack[13] & 7u);
     while (offset + 6u <= pack.size() && pack[offset] == 0u && pack[offset + 1u] == 0u && pack[offset + 2u] == 1u) {
@@ -47,8 +47,8 @@ bool PsmfDemuxer::push_pack(std::span<const std::uint8_t> pack) {
         if ((flags & 0x40u) != 0u && body + 13u <= end) dts = timestamp(&pack[body + 8u]);
         const auto payload = pack.subspan(header, end - header);
         if (stream == kVideoStream) {
-            add_video(payload, pts, dts);
-        } else if (payload.size() > kPrivateHeader && payload[0] == 0u) {
+            if (streams != Streams::Audio) add_video(payload, pts, dts);
+        } else if (streams != Streams::Video && payload.size() > kPrivateHeader && payload[0] == 0u) {
             add_audio(payload.subspan(kPrivateHeader), pts);
         }
     }
