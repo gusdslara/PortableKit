@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace portablekit {
 
@@ -70,6 +71,9 @@ bool set_open_file_filter(std::uint32_t fd, std::shared_ptr<hle_extension::FileF
 // the game seeing a descriptor. Returns the number of bytes read, or the
 // negative error sceIoOpen would have returned.
 std::int64_t read_guest_file(const std::string &path, std::uint64_t offset, std::uint8_t *output, std::size_t size);
+class IsoImage;
+// The mounted disc, available on the emulation thread after register_io.
+IsoImage *mounted_disc();
 
 // True when <prefix>_TRACE_SYNC is set: logs kernel object activity.
 [[nodiscard]] bool trace_sync();
@@ -100,6 +104,8 @@ void register_net_offline(HleRegistrar &hle);
 void register_font(HleRegistrar &hle);
 void register_utility(HleRegistrar &hle, const std::filesystem::path &memory_stick);
 void register_savedata(HleRegistrar &hle, const std::filesystem::path &memory_stick);
+// Other ports' saves visible to the directory scan and the savedata reader.
+[[nodiscard]] std::vector<std::string> list_other_game_saves();
 void register_adhoc(HleRegistrar &hle);
 void register_usb(HleRegistrar &hle);
 

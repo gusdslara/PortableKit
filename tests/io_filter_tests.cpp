@@ -6,10 +6,13 @@
 
 #include "hle/hle_common.hpp"
 #include "portablekit/hle_extension.hpp"
+#include "save_data/savedata_store.hpp"
+#include "save_data/save_transfer.hpp"
 
 #include "psprecomp/runtime.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -56,21 +59,22 @@ struct Io {
     psprecomp::Runtime runtime;
     std::uint32_t v1{};
 
-    std::uint32_t nid(const char *name) {
+    std::uint32_t nid(const char *library, const char *name) {
         for (const auto &symbol : runtime.nids().all())
-            if (symbol.library == "IoFileMgrForUser" && symbol.name == name) return symbol.nid;
+            if (symbol.library == library && symbol.name == name) return symbol.nid;
         std::printf("no NID for %s\n", name);
         return 0u;
     }
     // Calls IoFileMgrForUser::name with a0, a1, ... (t0 onwards after a3).
-    std::uint32_t call(const char *name, std::initializer_list<std::uint32_t> args) {
+    std::uint32_t call(const char *name, std::initializer_list<std::uint32_t> args,
+                       const char *library = "IoFileMgrForUser") {
         psprecomp::AllegrexContext ctx{};
         unsigned i = 0;
         for (const std::uint32_t value : args) {
             ctx.set_gpr(i < 4u ? 4u + i : 8u + (i - 4u), value);
             ++i;
         }
-        runtime.invoke_import("IoFileMgrForUser", nid(name), ctx);
+        runtime.invoke_import(library, nid(library, name), ctx);
         v1 = ctx.gpr[3];
         return ctx.gpr[2];
     }
@@ -172,6 +176,104 @@ int main(int, char **argv) {
     const std::uint32_t directory = io.call("sceIoDopen", {kPath});
     check(static_cast<std::int32_t>(directory) > 0 && !ext::set_file_filter(directory, std::make_shared<XorFilter>(directory)),
           "a directory takes no filter");
+
+    auto &memory = io.runtime.memory();
+    portablekit::write_cstring(memory, kPath, "fatms0:", 32);
+    memory.store32(kResult, 1u);
+    check(io.call("sceIoDevctl", {kPath, 0x02425824u, 0u, 0u, kResult, 4u}) == 0u &&
+              memory.load32(kResult) == 0u,
+          "the memory stick overwrites the previous write-protect state with writable");
+    check(io.call("sceIoDevctl", {kPath, 0x02425824u, 0u, 0u, 0u, 4u}) == 0x80010016u,
+          "the write-protect query rejects an unmapped result");
+    portablekit::write_cstring(memory, kPath, "ms0:/PICTURE", 32);
+    check(io.call("sceIoMkdir", {kPath, 0u}) == 0u &&
+              io.call("sceIoGetstat", {kPath, kResult}) == 0u &&
+              memory.load32(kResult + 4u) == 0x10u,
+          "a new memory-stick directory has the PSP directory attribute");
+    portablekit::write_cstring(memory, kPath, "ms0:/PICTURE/MPOPLUS", 32);
+    check(io.call("sceIoMkdir", {kPath, 0u}) == 0u &&
+              io.call("sceIoGetstat", {kPath, kResult}) == 0u &&
+              memory.load32(kResult + 4u) == 0x10u,
+          "a nested memory-stick directory has the same attribute");
+    portablekit::write_cstring(memory, kPath, "ms0:/PICTURE/MPOPLUS/PHOTO.JPG", 48);
+    const auto photo = io.call("sceIoOpen", {kPath, 0x202u, 0777u});
+    memory.store16(kBuffer, 0xD8FFu);
+    check(static_cast<std::int32_t>(photo) > 0 &&
+              io.call("sceIoWrite", {photo, kBuffer, 2u}) == 2u &&
+              io.call("sceIoClose", {photo}) == 0u &&
+              io.call("sceIoGetstat", {kPath, kResult}) == 0u &&
+              memory.load32(kResult + 4u) == 0x20u &&
+              memory.load32(kResult + 8u) == 2u,
+          "a memory-stick photo file is writable and has the PSP regular-file attribute");
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    // A new installation can find a sibling port's save before it has made
+    // its own PSP/SAVEDATA folder.
+    const auto data = stick / "profiles";
+    const auto donor = data / "PortableKit" / "other" / "ms0";
+    setenv("XDG_DATA_HOME", data.c_str(), 1);
+    const portablekit::savedata::SaveFiles files{"TEST00002", "001", "DATA.BIN", {}};
+    portablekit::savedata::SaveContents contents;
+    contents.data = {0x51, 0x23, 0x84};
+    std::string error;
+    check(write_save(donor, files, contents, error), "write the donor save");
+
+    portablekit::write_cstring(memory, kPath, "ms0:/PSP/SAVEDATA", 32);
+    const auto saves = io.call("sceIoDopen", {kPath});
+    int donor_entries = 0;
+    while (io.call("sceIoDread", {saves, kBuffer}) == 1u)
+        donor_entries += memory.read_c_string(kBuffer + 88u, 256u) == "TEST00002001";
+    check(donor_entries == 1, "the memory-stick scan sees the donor once");
+    io.call("sceIoDclose", {saves});
+
+    portablekit::register_savedata(hle, stick);
+    constexpr auto params = kResult;
+    constexpr auto names = kResult + 0x800;
+    memory.store32(params, 0x600);
+    memory.store32(params + 0x30, 4);  // LISTLOAD
+    portablekit::write_cstring(memory, params + 0x3c, files.game_name, 13);
+    portablekit::write_cstring(memory, params + 0x64, files.file_name, 13);
+    portablekit::write_cstring(memory, names, files.save_name, 20);
+    memory.store32(params + 0x60, names);
+    memory.store32(params + 0x74, kBuffer);
+    memory.store32(params + 0x78, 32);
+    io.call("sceUtilitySavedataInitStart", {params}, "sceUtility");
+    check(memory.load32(params + 0x1c) == 0 && memory.load32(params + 0x7c) == contents.data.size() &&
+              memory.load8(kBuffer) == contents.data.front(), "LISTLOAD reads the donor through the same name");
+    check(!std::filesystem::exists(portablekit::savedata::savedata_root(stick)), "loading the donor made no local copy");
+
+    namespace sd = portablekit::savedata;
+    auto picked = std::make_shared<sd::ReadOnlySave>();
+    picked->files = {"TEST00002", "002", "DATA.BIN", {}};
+    picked->contents.data = {0x31, 0x32, 0x33, 0x34};
+    sd::set_read_only_save(picked);
+    const auto with_picked = io.call("sceIoDopen", {kPath});
+    int picked_entries = 0;
+    while (io.call("sceIoDread", {with_picked, kBuffer}) == 1u)
+        picked_entries += memory.read_c_string(kBuffer + 88u, 256u) == "TEST00002002";
+    check(picked_entries == 1, "the directory scan sees the selected donor");
+    io.call("sceIoDclose", {with_picked});
+    portablekit::write_cstring(memory, names + 20, "002", 20);
+    io.call("sceUtilitySavedataInitStart", {params}, "sceUtility");
+    check(memory.load32(params + 0x1c) == 0 && memory.load32(params + 0x7c) == 4 &&
+              memory.load8(kBuffer) == 0x31, "LISTLOAD prefers the explicitly selected donor");
+    sd::set_read_only_save(nullptr);
+
+    // Even when the first 64 entries are occupied, a new report gets a
+    // free archive slot. Incomplete folders still count as occupied.
+    portablekit::write_cstring(memory, params + 0x3c, "TEST00001", 13);
+    memory.store32(params + 0x30, 5);  // LISTSAVE
+    memory.store32(params + 0x7c, 4);
+    for (unsigned i = 0; i < 100; i++) {
+        const auto slot = std::to_string(101 + i);
+        portablekit::write_cstring(memory, names + 20 * i, slot, 20);
+        if (i < 64)
+            std::filesystem::create_directories(sd::savedata_root(stick) / ("TEST00001" + slot));
+    }
+    io.call("sceUtilitySavedataInitStart", {params}, "sceUtility");
+    check(memory.load32(params + 0x1c) == 0 &&
+              memory.read_c_string(params + 0x4c, 20) == "165", "archive saves use the first free slot past 64");
+#endif
 
     std::filesystem::remove_all(stick);
     if (g_failures != 0) std::printf("%d failed\n", g_failures);

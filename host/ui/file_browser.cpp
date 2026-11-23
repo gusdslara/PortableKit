@@ -169,6 +169,8 @@ void FileBrowser::open(const fs::path &folder, fs::path focus) {
             item.directory = is_folder(entry.path());
             item.choosable = item.directory ? options_.choose_on_open && options_.choose_on_open(entry.path())
                                             : listed(entry.path());
+            if (item.directory && item.choosable && options_.chosen_folder_label)
+                item.label = options_.chosen_folder_label(name);
             if (!item.directory) {
                 std::error_code size_error;
                 if (!fs::is_regular_file(entry.path(), size_error)) continue;
@@ -305,7 +307,8 @@ FileBrowser::Result FileBrowser::frame(bool back) {
         ImGui::PushID(static_cast<int>(i));
         const bool iso = !entry.directory && lower(install::path_to_utf8(entry.path.extension())) == ".iso";
         const ListIcon icon = entry.directory ? ListIcon::Folder : iso ? ListIcon::Disc : ListIcon::File;
-        if (list_row("##entry", entry.name, entry.directory ? "" : human_size(entry.size), icon, entry.choosable)) activated = i;
+        const auto &label = entry.label.empty() ? entry.name : entry.label;
+        if (list_row("##entry", label, entry.directory ? "" : human_size(entry.size), icon, entry.choosable)) activated = i;
         ImGui::PopID();
     }
     focus_.reset();

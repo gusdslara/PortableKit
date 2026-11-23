@@ -15,11 +15,13 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 
 namespace psprecomp {
+struct AllegrexContext;
 class Elf32Image;
 class Runtime;
 } // namespace psprecomp
@@ -39,6 +41,13 @@ struct SaveFolder {
     const char *name;        // SAVEDATA_DIRECTORY, e.g. "ULJM05800QST"
     const char *description; // shown in the save screen, e.g. "Downloaded quests"
     bool exported;           // included when the player exports or backs up
+};
+
+struct SaveArchive {
+    unsigned first_slot;
+    unsigned count;
+    const char *label;
+    const char *new_entry;
 };
 
 // Another game's saves this one reads, as a PSP would find both games' on one
@@ -153,6 +162,10 @@ struct ProfileVariant {
     std::span<const std::uint32_t> overlay_slots = {};
 };
 
+struct MovieAudioSyncPoint {
+    std::int64_t audio_pts, video_pts; // relative to each stream's start, in PSMF 90 kHz ticks
+};
+
 struct GameProfile {
     // --- What the port is called -------------------------------------------
     const char *app_name;          // the executable: "MHP3rdNative"
@@ -218,6 +231,7 @@ struct GameProfile {
     // --- Save data ---------------------------------------------------------
     const char *save_game_name;             // the main folder, e.g. "ULJM05800"
     std::span<const SaveFolder> save_folders;
+    const SaveArchive *save_archive = nullptr;
     // A save of one of these games not on this game's memory stick is read
     // from that port's, in its default data folder. Never written there.
     std::span<const OtherGameSaves> other_game_saves = {};
@@ -245,6 +259,7 @@ struct GameProfile {
     // gives them.
     std::string (*infrastructure_host)(std::string_view host) = nullptr;
     std::string (*infrastructure_url)(std::string_view url) = nullptr;
+    const char *default_infrastructure_server = nullptr;
 
     // --- Controls ----------------------------------------------------------
     // What the triggers may press instead of L and R, for the way this game is
@@ -284,6 +299,19 @@ struct GameProfile {
     // there. Null means there is nothing to do.
     void (*module_code_ready)(psprecomp::Runtime &, std::string_view name, std::uint32_t base,
                               std::span<const std::uint8_t> code) = nullptr;
+    // Optional argument adjustment for imports bound to a guest module export.
+    void (*before_module_export)(psprecomp::Runtime &, psprecomp::AllegrexContext &,
+                                 std::string_view library, std::uint32_t nid) = nullptr;
+    // A port can supply a movie from an alternate disc. No value uses disc0.
+    std::optional<std::size_t> (*read_movie)(std::string_view path, std::uint64_t offset,
+                                            std::span<std::uint8_t> out) = nullptr;
+    // Optional synchronized PSMF source for audio only. No value uses the movie's audio.
+    std::optional<std::size_t> (*read_movie_audio)(std::string_view path, std::uint64_t offset,
+                                                  std::span<std::uint8_t> out) = nullptr;
+    // Optional timing anchors for verified sources with different durations.
+    // The ordered points start at zero and end at the respective clip lengths.
+    std::span<const MovieAudioSyncPoint> (*movie_audio_sync)(std::string_view path, std::uint64_t video_duration,
+                                                            std::uint64_t audio_duration) = nullptr;
 
     // Optional port-owned controls drawn in the Game tab, and their reset
     // when the player restores that page's defaults. The port owns persistence.
@@ -346,6 +374,9 @@ struct GameProfile {
     // the game expects; the defaults are a Japanese one.
     std::uint32_t system_language = 0u;
     std::uint32_t confirm_button = 0u;
+    bool selectable_text_language = false;
+    const char *disc_voice_language = nullptr;
+    void (*draw_voice_language)() = nullptr;
 
     // --- Text ----------------------------------------------------------------
     // Where the game caches the glyphs it has drawn. Null: a font changed while

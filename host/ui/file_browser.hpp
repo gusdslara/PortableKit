@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The setup's own file browser. The system file dialog may not appear at all
@@ -28,6 +29,8 @@ public:
         std::string choose_folder;
         // Folders that are chosen when opened instead of being entered, such as a save folder.
         std::function<bool(const std::filesystem::path &)> choose_on_open;
+        // Display name for a folder that choose_on_open recognizes.
+        std::function<std::string(std::string_view)> chosen_folder_label;
     };
 
     // Starts in `folder`, or the home folder when it does not exist.
@@ -50,6 +53,7 @@ private:
     struct Entry {
         std::filesystem::path path;
         std::string name;
+        std::string label;  // optional display name, leaving path and sort order intact
         bool directory{};
         bool choosable{};  // a folder chosen when opened, or a listed file
         std::uint64_t size{};

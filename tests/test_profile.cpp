@@ -15,6 +15,8 @@ constexpr SaveFolder kSaveFolders[] = {
     {"TEST00001QST", "Extra data", true},
     {"TEST00001DAT", "Install data", false},
 };
+constexpr OtherGameSaves kOtherSaves[] = {{"TEST00002", "PortableKit", "other"}};
+constexpr SaveArchive kTestArchive{101, 100, "Report", "Save new report"};
 
 constexpr std::uint32_t kPatchedSlots[] = {0x09000000u, 0x09100000u};
 void patched_image(psprecomp::Runtime &, const psprecomp::Elf32Image &) {}
@@ -58,6 +60,8 @@ const GameProfile &game() {
         .overlay_slots = {},
         .save_game_name = "TEST00001",
         .save_folders = kSaveFolders,
+        .save_archive = &kTestArchive,
+        .other_game_saves = kOtherSaves,
         .adhoc_product_code = "TEST00001",
     };
     return profile;

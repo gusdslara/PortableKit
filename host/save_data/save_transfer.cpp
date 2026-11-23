@@ -7,6 +7,7 @@
 #include "save_data/savedata_store.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <ctime>
 #include <fstream>
 #include <iterator>
@@ -30,16 +31,6 @@ constexpr std::size_t kFileListNameSize = 13u;
 // rest.
 std::string_view game_name_view() { return portablekit::game().save_game_name; }
 
-std::vector<std::string_view> names_of_save_folders(bool exported_only) {
-    std::vector<std::string_view> names;
-    for (const SaveFolder &folder : portablekit::game().save_folders)
-        if (!exported_only || folder.exported) names.emplace_back(folder.name);
-    return names;
-}
-
-std::vector<std::string_view> exported_save_names() { return names_of_save_folders(true); }
-std::vector<std::string_view> all_save_names() { return names_of_save_folders(false); }
-
 // A folder the save-data utility writes through, which lists its data file.
 bool is_exported_save_name(std::string_view name) {
     for (const SaveFolder &folder : portablekit::game().save_folders)
@@ -52,6 +43,7 @@ struct Session {
     std::optional<Block> key;
     fs::path memory_stick;
     std::vector<std::string> simulated;
+    std::shared_ptr<const ReadOnlySave> read_only;
 };
 
 Session &session() {
@@ -75,6 +67,26 @@ std::string text(const fs::path &path) {
 bool has_param_sfo(const fs::path &folder) {
     std::error_code ec;
     return fs::is_regular_file(folder / kParamSfo, ec);
+}
+
+std::vector<std::string> installed_saves(const fs::path &root, bool exported_only) {
+    std::vector<std::string> names;
+    for (const SaveFolder &folder : portablekit::game().save_folders)
+        if ((!exported_only || folder.exported) && has_param_sfo(root / folder.name))
+            names.emplace_back(folder.name);
+    if (!portablekit::game().save_archive) return names;
+
+    std::vector<std::string> archive;
+    std::error_code ec;
+    for (fs::directory_iterator it(root, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const auto name = text(it->path().filename());
+        if (archive_entry(name) && (!exported_only || is_exported_save_name(name)) && has_param_sfo(it->path()) &&
+            std::find(names.begin(), names.end(), name) == names.end())
+            archive.push_back(name);
+    }
+    std::sort(archive.begin(), archive.end());
+    names.insert(names.end(), archive.begin(), archive.end());
+    return names;
 }
 
 std::tm local_time(std::chrono::system_clock::time_point time) {
@@ -145,16 +157,43 @@ bool same_folder(const fs::path &a, const fs::path &b) {
 
 } // namespace
 
+void set_read_only_save(std::shared_ptr<const ReadOnlySave> save) {
+    std::lock_guard lock(session().mutex);
+    session().read_only = std::move(save);
+}
+
+std::shared_ptr<const ReadOnlySave> read_only_save() {
+    std::lock_guard lock(session().mutex);
+    return session().read_only;
+}
+
 bool is_game_save_name(std::string_view folder_name) {
     for (const SaveFolder &folder : portablekit::game().save_folders)
         if (folder_name == folder.name) return true;
-    return false;
+    return archive_entry(folder_name).has_value();
 }
 
 std::string save_label(std::string_view folder_name) {
     for (const SaveFolder &folder : portablekit::game().save_folders)
         if (folder_name == folder.name) return folder.description;
+    if (const auto number = archive_entry(folder_name))
+        return std::string(portablekit::game().save_archive->label) + " " + std::to_string(*number);
     return std::string(folder_name);
+}
+
+std::optional<unsigned> archive_entry(std::string_view folder_name) {
+    const auto *archive = portablekit::game().save_archive;
+    const auto prefix = game_name_view();
+    if (!archive || !folder_name.starts_with(prefix) || folder_name.size() != prefix.size() + 3)
+        return {};
+    folder_name.remove_prefix(prefix.size());
+    unsigned slot;
+    const auto end = folder_name.data() + folder_name.size();
+    const auto parsed = std::from_chars(folder_name.data(), end, slot);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || slot < archive->first_slot ||
+        slot - archive->first_slot >= archive->count)
+        return {};
+    return slot - archive->first_slot + 1;
 }
 
 std::string_view game_name() { return portablekit::game().save_game_name; }
@@ -236,6 +275,12 @@ SaveCheck check_save_folder(const fs::path &folder, const std::optional<Block> &
         check.other_game = true;
         check.problem = "This save belongs to another game (" + *directory + ").";
         return check;
+    }
+    const auto detail = sfo->string("SAVEDATA_DETAIL").value_or("");
+    check.detail = detail.substr(0, detail.find_first_of("\r\n"));
+    if (check.detail.empty()) {
+        const auto title = sfo->string("SAVEDATA_TITLE").value_or("");
+        check.detail = title.substr(0, title.find_first_of("\r\n"));
     }
 
     const auto *params = sfo->binary("SAVEDATA_PARAMS");
@@ -441,9 +486,7 @@ ExportResult export_saves(const fs::path &memory_stick, const fs::path &target,
                           std::chrono::system_clock::time_point time) {
     ExportResult result;
     const fs::path root = memory_stick / "PSP" / "SAVEDATA";
-    std::vector<std::string> names;
-    for (const std::string_view name : exported_save_names())
-        if (has_param_sfo(root / std::string(name))) names.emplace_back(name);
+    const auto names = installed_saves(root, true);
     if (names.empty()) {
         result.error = "There is no save to export yet.";
         return result;
@@ -474,11 +517,7 @@ ExportResult export_saves(const fs::path &memory_stick, const fs::path &target,
 }
 
 std::vector<std::string> saves_to_back_up(const fs::path &memory_stick) {
-    std::vector<std::string> names;
-    const fs::path root = memory_stick / "PSP" / "SAVEDATA";
-    for (const std::string_view name : all_save_names())
-        if (has_param_sfo(root / std::string(name))) names.emplace_back(name);
-    return names;
+    return installed_saves(memory_stick / "PSP" / "SAVEDATA", false);
 }
 
 fs::path backup_folder(const fs::path &target, std::optional<std::chrono::system_clock::time_point> time) {

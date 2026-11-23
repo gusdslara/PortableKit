@@ -210,12 +210,18 @@ void make_save(const std::filesystem::path &memory_stick, const std::string &gam
     SaveContents contents;
     contents.data = std::vector<std::uint8_t>(2048u, fill);
     contents.title = "Title";
+    contents.detail = "Team A versus Team B\nBattle report";
     contents.icon0 = {1, 2, 3};
     std::string error;
     if (!write_save(memory_stick, files, contents, error)) std::printf("cannot write a test save: %s\n", error.c_str());
 }
 
 void test_transfer() {
+    check(save_label("TEST00001101") == "Report 1" && save_label("TEST00001200") == "Report 100",
+          "archive labels cover the full guest slot range");
+    check(!archive_entry("TEST00001100") && !archive_entry("TEST00001201") &&
+              !archive_entry("TEST00002101") && !archive_entry("TEST000011A1"),
+          "archive labels only match this game's archive slots");
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / "portablekit_save_transfer_tests";
     fs::remove_all(root);
@@ -356,6 +362,28 @@ void test_transfer() {
     check(!fs::exists(backups / ".ULJM05800.partial"), "no partial backup is left behind");
     check(!back_up_saves(dest, dest_saves, true).ok && load_save(dest, files).status == LoadStatus::Ok,
           "a backup never replaces the save itself");
+
+    const std::string report = std::string(kGameFolder) + "101";
+    make_save(source, kGameFolder, "101", key, 0x66u);
+    make_save(source, kGameFolder, "201", key, 0x77u);
+    const auto checked_report = check_save_folder(source_saves / report, key);
+    check(checked_report.ok() && checked_report.name == report &&
+              checked_report.detail == "Team A versus Team B", "a report is validated and shows its first detail line");
+    check(!check_save_folder(source_saves / report, wrong_key).ok(), "an archived report still needs the right key");
+    check(check_save_folder(source_saves / (std::string(kGameFolder) + "201"), key).other_game,
+          "a slot outside the archive remains excluded");
+    check(import_save(checked_report, dest, backup_dir).ok, "an archived report can be imported");
+    const auto batch = find_saves(source, key);
+    check(std::any_of(batch.begin(), batch.end(), [&](const SaveCheck &save) {
+              return save.ok() && save.name == report;
+          }), "a memory stick import discovers archived reports");
+    const auto report_export = export_saves(dest, target, time);
+    check(report_export.ok && report_export.exported == std::vector<std::string>{kGameFolder, report} &&
+              file_bytes(report_export.folder / "PSP" / "SAVEDATA" / report / kDataFile) ==
+                  file_bytes(source_saves / report / kDataFile), "an archived report survives export");
+    const auto report_backup = back_up_saves(dest, backup_folder(backups, time), false);
+    check(report_backup.ok && report_backup.saved == std::vector<std::string>{kGameFolder, report} &&
+              check_save_folder(report_backup.folder / report, key).ok(), "a backup includes a restorable report");
 
     fs::remove_all(root);
 }

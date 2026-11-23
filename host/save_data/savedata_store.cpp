@@ -128,7 +128,7 @@ std::filesystem::path previous_folder(const std::filesystem::path &memory_stick,
 }
 
 // The save in one folder: its PARAM.SFO and data file, checked against each other.
-LoadResult load_folder(const std::filesystem::path &folder, const SaveFiles &files) {
+LoadResult load_folder(const std::filesystem::path &folder, const SaveFiles &files, bool verify_metadata = false) {
     LoadResult result;
     const auto sfo_bytes = read_file(folder / kParamSfo);
     const auto sfo = sfo_bytes ? ParamSfo::parse(*sfo_bytes) : std::nullopt;
@@ -163,8 +163,15 @@ LoadResult load_folder(const std::filesystem::path &folder, const SaveFiles &fil
             result.reason = "the save is encrypted with a game key but the game passed none";
             return result;
         }
-        if (const auto expected = listed_hash(*sfo, files.file_name);
-            expected && *expected != data_file_hash(*file, *mode, key)) {
+        const auto expected = listed_hash(*sfo, files.file_name);
+        if (verify_metadata) {
+            const auto offset = sfo->data_offset("SAVEDATA_PARAMS");
+            if (!offset || !verify_param_sfo(*sfo_bytes, *offset)) {
+                result.reason = "PARAM.SFO hashes do not match";
+                return result;
+            }
+        }
+        if (expected ? *expected != data_file_hash(*file, *mode, key) : verify_metadata) {
             result.reason = files.file_name + " does not match its hash in PARAM.SFO";
             return result;
         }
@@ -181,11 +188,16 @@ LoadResult load_folder(const std::filesystem::path &folder, const SaveFiles &fil
     result.contents.savedata_title = sfo->string("SAVEDATA_TITLE").value_or("");
     result.contents.detail = sfo->string("SAVEDATA_DETAIL").value_or("");
     result.contents.parental_level = sfo->integer("PARENTAL_LEVEL").value_or(0u);
+    result.directory = sfo->string("SAVEDATA_DIRECTORY").value_or("");
     result.status = LoadStatus::Ok;
     return result;
 }
 
 } // namespace
+
+LoadResult load_save_folder(const std::filesystem::path &folder, const SaveFiles &files) {
+    return load_folder(folder, files, true);
+}
 
 LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles &files) {
     if (!save_exists(memory_stick, files)) return {};

@@ -8,11 +8,12 @@
 // one it replaces is moved to <ms0>/PSP/SAVEDATA/.backup/<time>/<name>/.
 // Export writes a fresh folder laid out like a memory stick, so it never
 // replaces anything either.
-#include "save_data/aes128.hpp"
+#include "save_data/savedata_store.hpp"
 
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,6 +28,8 @@ namespace portablekit::savedata {
 [[nodiscard]] bool is_game_save_name(std::string_view folder_name);
 // "Game data", "Downloaded quests", "Install data", or the name itself.
 [[nodiscard]] std::string save_label(std::string_view folder_name);
+// One-based entry number for a folder in the game's numbered archive.
+[[nodiscard]] std::optional<unsigned> archive_entry(std::string_view folder_name);
 
 // The key the game passes to the save-data utility, remembered from its first
 // request (the game reads its save at boot), and the memory stick it saves
@@ -43,6 +46,15 @@ void set_memory_stick(const std::filesystem::path &memory_stick);
 void set_simulated_saves(std::vector<std::string> folders);
 [[nodiscard]] std::vector<std::string> simulated_saves();
 
+// A port can provide one read-only donor for its game's savedata importer.
+// It is visible to the directory scan and load operations.
+struct ReadOnlySave {
+    SaveFiles files;
+    SaveContents contents;
+};
+void set_read_only_save(std::shared_ptr<const ReadOnlySave> save);
+[[nodiscard]] std::shared_ptr<const ReadOnlySave> read_only_save();
+
 // What a folder holds, for showing an imported save beside the one it replaces.
 struct FolderSummary {
     bool exists{};
@@ -56,6 +68,7 @@ struct FolderSummary {
 struct SaveCheck {
     std::filesystem::path folder;
     std::string name;     // SAVEDATA_DIRECTORY, e.g. the quests folder
+    std::string detail;   // first line of SAVEDATA_DETAIL, or SAVEDATA_TITLE
     std::string problem;  // empty: the save can be imported
     bool other_game{};    // a save, but not this game's
     [[nodiscard]] bool ok() const { return problem.empty(); }

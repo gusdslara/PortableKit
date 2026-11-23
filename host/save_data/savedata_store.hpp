@@ -41,6 +41,7 @@ struct LoadResult {
     LoadStatus status{LoadStatus::NoData};
     SaveContents contents;
     std::string reason;  // why a save is broken, or why the one before it was loaded; for the log
+    std::string directory;  // SAVEDATA_DIRECTORY from PARAM.SFO
 };
 
 // PSP/SAVEDATA under the memory stick root.
@@ -49,6 +50,8 @@ struct LoadResult {
 
 [[nodiscard]] bool save_exists(const std::filesystem::path &memory_stick, const SaveFiles &files);
 [[nodiscard]] LoadResult load_save(const std::filesystem::path &memory_stick, const SaveFiles &files);
+// A picked standalone folder. Encrypted data and metadata must both authenticate.
+[[nodiscard]] LoadResult load_save_folder(const std::filesystem::path &folder, const SaveFiles &files);
 // Writes the folder; returns false with `error` set on failure.
 bool write_save(const std::filesystem::path &memory_stick, const SaveFiles &files, const SaveContents &contents,
                 std::string &error);

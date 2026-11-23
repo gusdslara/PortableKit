@@ -50,7 +50,8 @@ void bind_export(Runtime &runtime, const std::string &library, std::uint32_t nid
     static const bool trace = env("TRACE_MODULES") != nullptr;
     const std::string label = library + "::" + psprecomp::hex32(nid) + "@" + psprecomp::hex32(address);
     if (trace) std::cerr << "[module-export] " << label << "\n";
-    runtime.register_hle(library, nid, [address, label](Runtime &rt, AllegrexContext &ctx) {
+    const auto before = game().before_module_export;
+    runtime.register_hle(library, nid, [address, label, before, library, nid](Runtime &rt, AllegrexContext &ctx) {
         std::string text;  // a0 as a string, when it points at one
         if (trace && rt.memory().contains(ctx.gpr[4], 1u)) {
             for (std::uint32_t i = 0; i < 64u && rt.memory().contains(ctx.gpr[4] + i, 1u); ++i) {
@@ -65,6 +66,7 @@ void bind_export(Runtime &runtime, const std::string &library, std::uint32_t nid
                       << " a0=" << psprecomp::hex32(ctx.gpr[4]) << " a1="
                       << psprecomp::hex32(ctx.gpr[5]) << " a2=" << psprecomp::hex32(ctx.gpr[6])
                       << " ra=" << psprecomp::hex32(ctx.gpr[31]) << "\n";
+        if (before) before(rt, ctx, library, nid);
         ctx.pc = address;
     });
 }

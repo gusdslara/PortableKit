@@ -16,6 +16,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -126,9 +127,19 @@ void sandbox_note() {
 }
 
 std::string names_text(const std::vector<std::string> &names) {
+    std::vector<std::string> labels;
+    std::size_t archived = 0;
+    for (const auto &name : names) {
+        if (sd::archive_entry(name)) ++archived;
+        else labels.push_back(sd::save_label(name));
+    }
+    if (archived != 0) {
+        const auto *archive = portablekit::game().save_archive;
+        labels.push_back(std::to_string(archived) + " " + archive->label + (archived == 1 ? "" : "s"));
+    }
     std::string text;
-    for (std::size_t i = 0; i < names.size(); ++i)
-        text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + sd::save_label(names[i]);
+    for (std::size_t i = 0; i < labels.size(); ++i)
+        text += (i == 0 ? "" : i + 1 == labels.size() ? " and " : ", ") + labels[i];
     return text;
 }
 
@@ -236,6 +247,7 @@ void open_browser(Stage stage) {
     options.empty_note = "No folders here.";
     if (stage == Stage::ChooseImport) {
         options.choose_folder = "Import from this folder";
+        options.chosen_folder_label = sd::save_label;
         // A save folder is chosen as soon as it is opened.
         options.choose_on_open = [](const fs::path &folder) {
             std::error_code ec;
@@ -280,6 +292,12 @@ void review(const fs::path &picked) {
         found.check = std::move(check);
         s.found.push_back(std::move(found));
     }
+    std::stable_sort(s.found.begin(), s.found.end(), [](const Found &a, const Found &b) {
+        const bool archive_a = sd::archive_entry(a.check.name).has_value();
+        const bool archive_b = sd::archive_entry(b.check.name).has_value();
+        if (archive_a != archive_b) return !archive_a;
+        return archive_a && a.incoming.modified > b.incoming.modified;
+    });
     std::cout << "[saves] " << s.found.size() << " save folder(s) found in " << utf8(picked) << "\n";
     for (const Found &f : s.found)
         std::cout << "[saves]   " << f.check.name << ": " << (f.check.ok() ? "ok" : f.check.problem) << "\n";
@@ -398,8 +416,9 @@ void review_screen(bool back) {
     for (std::size_t i = 0; i < s.found.size(); ++i) {
         const Found &f = s.found[i];
         ImGui::PushID(static_cast<int>(i));
-        section((sd::save_label(f.check.name) + " (" + f.check.name + ")").c_str());
+        section(sd::save_label(f.check.name).c_str());
         if (i == 0) focus_first();
+        if (!f.check.detail.empty()) info_row("Details", f.check.detail);
         info_row("Save to import", describe(f.incoming));
         if (f.check.ok()) {
             info_row("Current save", describe(f.current));
@@ -473,16 +492,9 @@ void exported_screen(bool back) {
     section("Export saves");
     focus_first();
     if (s.exported.ok) {
-        std::string names;
-        for (const std::string &name : s.exported.exported)
-            names += (names.empty() ? "" : ", ") + sd::save_label(name);
-        info_row("Exported", names);
-        if (!s.exported.encrypted.empty()) {
-            std::string encrypted;
-            for (const std::string &name : s.exported.encrypted)
-                encrypted += (encrypted.empty() ? "" : ", ") + sd::save_label(name);
-            info_row("Encrypted for a PSP", encrypted);
-        }
+        info_row("Exported", names_text(s.exported.exported));
+        if (!s.exported.encrypted.empty())
+            info_row("Encrypted for a PSP", names_text(s.exported.encrypted));
         info_row("To", utf8(s.exported.folder));
         ImGui::Indent(px(16.0f));
         paragraph("The folder is laid out like a memory stick: copy its PSP folder to the root of a PSP's memory "

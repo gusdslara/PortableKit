@@ -137,6 +137,11 @@ SavedataState &state() {
     return s;
 }
 
+std::filesystem::path other_game_stick(const OtherGameSaves &other) {
+    const auto data = install::default_data_directory(other.data_organization, other.data_application);
+    return data.empty() ? data : memory_stick_directory(data);
+}
+
 // The memory stick a save is read from: this game's own, or for another
 // game's save that is not there (GameProfile::other_game_saves), the memory
 // stick of the port that wrote it. Saves are only ever written to our own.
@@ -144,11 +149,18 @@ std::filesystem::path stick_for(const savedata::SaveFiles &files) {
     if (savedata::save_exists(state().memory_stick, files)) return state().memory_stick;
     for (const auto &other : game().other_game_saves) {
         if (files.game_name != other.game_name) continue;
-        const auto data = install::default_data_directory(other.data_organization, other.data_application);
-        if (!data.empty() && savedata::save_exists(memory_stick_directory(data), files))
-            return memory_stick_directory(data);
+        const auto stick = other_game_stick(other);
+        if (!stick.empty() && savedata::save_exists(stick, files)) return stick;
     }
     return state().memory_stick;
+}
+
+std::shared_ptr<const savedata::ReadOnlySave> donor_for(const savedata::SaveFiles &files) {
+    auto donor = savedata::read_only_save();
+    if (donor && donor->files.game_name == files.game_name && donor->files.save_name == files.save_name &&
+        donor->files.file_name == files.file_name)
+        return donor;
+    return {};
 }
 
 bool trace_savedata() {
@@ -175,9 +187,9 @@ std::string save_name_at(const psprecomp::GuestMemory &memory, std::uint32_t add
 std::vector<std::string> save_name_list(const psprecomp::GuestMemory &memory, std::uint32_t list) {
     std::vector<std::string> names;
     if (list == 0u) return names;
-    for (std::uint32_t i = 0; i < 64u; ++i) {
+    for (std::uint32_t i = 0; i < 128u; ++i) {
         const std::uint32_t entry = list + i * 20u;
-        if (memory.load8(entry) == 0u) break;
+        if (entry < list || !memory.contains(entry, 20u) || memory.load8(entry) == 0u) break;
         names.push_back(save_name_at(memory, entry));
     }
     return names;
@@ -258,15 +270,16 @@ std::uint32_t do_load(psprecomp::GuestMemory &memory, std::uint32_t params, cons
     const std::uint32_t capacity = memory.load32(params + param::kDataBufSize);
     if (files.game_name.empty() || files.file_name.empty() || buffer == 0u) return result::kLoadParam;
 
-    const auto stick = stick_for(files);
-    const auto loaded = savedata::load_save(stick, files);
-    if (loaded.status == savedata::LoadStatus::NoData &&
+    const auto donor = donor_for(files);
+    const auto stick = donor ? std::filesystem::path{} : stick_for(files);
+    const auto loaded = donor ? savedata::LoadResult{} : savedata::load_save(stick, files);
+    if (!donor && loaded.status == savedata::LoadStatus::NoData &&
         std::ranges::count(savedata::simulated_saves(), files.game_name + files.save_name) != 0) {
         memory.store32(params + param::kDataSize, 0u);
         std::cerr << "[savedata] " << files.game_name << files.save_name << " simulated as present\n";
         return result::kOk;
     }
-    if (loaded.status == savedata::LoadStatus::NoData) {
+    if (!donor && loaded.status == savedata::LoadStatus::NoData) {
         std::cerr << "[savedata] no save data in " << savedata::save_folder(stick, files).string() << "\n";
         return result::kLoadNoData;
     }
@@ -275,15 +288,16 @@ std::uint32_t do_load(psprecomp::GuestMemory &memory, std::uint32_t params, cons
                   << ": " << loaded.reason << "\n";
         return result::kLoadDataBroken;
     }
-    const auto &data = loaded.contents.data;
+    const auto &contents = donor ? donor->contents : loaded.contents;
+    const auto &data = contents.data;
     const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(data.size(), capacity));
     memory.copy_in(buffer, std::span<const std::uint8_t>(data.data(), count));
     memory.store32(params + param::kDataSize, count);
-    write_cstring(memory, params + param::kTitle, loaded.contents.title, 128u);
-    write_cstring(memory, params + param::kSavedataTitle, loaded.contents.savedata_title, 128u);
-    write_cstring(memory, params + param::kDetail, loaded.contents.detail, 1024u);
+    write_cstring(memory, params + param::kTitle, contents.title, 128u);
+    write_cstring(memory, params + param::kSavedataTitle, contents.savedata_title, 128u);
+    write_cstring(memory, params + param::kDetail, contents.detail, 1024u);
     std::cerr << "[savedata] loaded " << count << " bytes from "
-              << savedata::save_folder(stick, files).string()
+              << (donor ? "selected donor" : savedata::save_folder(stick, files).string())
               << (files.key ? " (decrypted)" : "") << (loaded.reason.empty() ? "" : ": " + loaded.reason) << "\n";
     // Encrypted files written by earlier builds are padded with zeros to a
     // multiple of 16 bytes, so a buffer the size the game saved leaves up to
@@ -379,15 +393,29 @@ std::uint32_t do_sizes(psprecomp::GuestMemory &memory, std::uint32_t params) {
     return outcome;
 }
 
-// Picks the save a list dialog would land on when the player just confirms:
-// for loading and deleting the first listed save that exists, for saving the
-// first listed name.
+bool archive_folder_present(const std::filesystem::path &stick, const savedata::SaveFiles &files) {
+    std::error_code ec;
+    return std::filesystem::exists(savedata::save_folder(stick, files), ec) || bool(ec);
+}
+
+// The default is the first existing load/delete slot or the first free
+// archive slot. Other save lists keep their supplied default.
 std::optional<std::string> pick_from_list(psprecomp::GuestMemory &memory, std::uint32_t params, bool must_exist) {
     const auto names = save_name_list(memory, memory.load32(params + param::kSaveNameList));
+    if (memory.load32(params + param::kMode) == kListLoad)
+        for (const auto &name : names)
+            if (donor_for(files_for(memory, params, name))) return name;
     for (const auto &name : names) {
         const auto files = files_for(memory, params, name);
+        if (!must_exist && savedata::archive_entry(files.game_name + name)) {
+            if (!archive_folder_present(state().memory_stick, files)) return name;
+            continue;
+        }
         if (!must_exist || savedata::save_exists(stick_for(files), files)) return name;
     }
+    if (!must_exist && !names.empty() && savedata::archive_entry(
+            read_cstring(memory, params + param::kGameName, 13u) + names.front()))
+        return std::nullopt;
     if (!must_exist) return save_name_at(memory, params + param::kSaveName);
     return std::nullopt;
 }
@@ -412,32 +440,79 @@ bool open_list(psprecomp::GuestMemory &memory, std::uint32_t params) {
 #if defined(PORTABLEKIT_HAS_RENDERER)
     const std::uint32_t mode = memory.load32(params + param::kMode);
     SavedataState &s = state();
-    s.names = save_name_list(memory, memory.load32(params + param::kSaveNameList));
+    const auto names = save_name_list(memory, memory.load32(params + param::kSaveNameList));
+    const auto game_name = read_cstring(memory, params + param::kGameName, 13u);
+    const bool archive = !names.empty() && savedata::archive_entry(game_name + names.front()).has_value();
     ui::ChoiceRequest request;
     request.title = mode == kListLoad ? "Load" : mode == kListSave ? "Save" : "Delete";
+    if (archive) request.title += std::string(" ") + portablekit::game().save_archive->label;
     request.subtitle = portablekit::game().game_title;
+    struct ArchiveItem {
+        std::string slot;
+        ui::ChoiceItem item;
+        std::chrono::system_clock::time_point modified;
+    };
+    std::vector<ArchiveItem> stored;
+    std::optional<std::string> free_slot;
+    s.names.clear();
     std::size_t choosable = 0u;
-    for (const std::string &name : s.names) {
+    for (const std::string &name : names) {
         const savedata::SaveFiles files = files_for(memory, params, name);
         const std::string folder = files.game_name + files.save_name;
         ui::ChoiceItem item;
-        item.name = folder;
-        for (const SaveFolder &known : portablekit::game().save_folders)
-            if (folder == known.name) item.name = known.description;
-        const savedata::LoadResult found = savedata::load_save(stick_for(files), files);
-        if (found.status == savedata::LoadStatus::Ok) {
+        item.name = savedata::save_label(folder);
+        const auto donor = mode == kListLoad ? donor_for(files) : nullptr;
+        const auto stick = donor ? std::filesystem::path{} : stick_for(files);
+        const bool present = donor || (archive && archive_folder_present(stick, files));
+        if (archive && !present) {
+            if (mode == kListSave && !free_slot) free_slot = name;
+            continue;
+        }
+        const savedata::LoadResult found = donor ? savedata::LoadResult{} : savedata::load_save(stick, files);
+        if (donor || found.status == savedata::LoadStatus::Ok) {
             // The first line of what the save says about itself.
-            const std::string &detail = found.contents.detail.empty() ? found.contents.savedata_title : found.contents.detail;
+            const auto &contents = donor ? donor->contents : found.contents;
+            const std::string &detail = contents.detail.empty() ? contents.savedata_title : contents.detail;
             item.detail = detail.substr(0, detail.find_first_of("\r\n"));
         } else {
-            item.detail = found.status == savedata::LoadStatus::Broken ? "Damaged" : "Empty";
+            item.detail = present || found.status == savedata::LoadStatus::Broken ? "Damaged" : "Empty";
             item.disabled = mode != kListSave;
         }
+        if (archive) {
+            const auto summary = savedata::summarize_folder(savedata::save_folder(stick, files));
+            if (summary.modified.time_since_epoch().count() != 0) {
+                const auto date = savedata::timestamp_for_display(summary.modified);
+                item.detail = item.detail.empty() ? date : date + " · " + item.detail;
+            }
+            if (mode == kListSave) item.name = "Replace " + item.name;
+            stored.push_back({name, std::move(item), summary.modified});
+            continue;
+        }
         if (!item.disabled && choosable++ == 0u) request.focus = request.items.size();
+        if (donor) {
+            item.name = "Selected import source";
+            request.focus = request.items.size();
+        }
         request.items.push_back(std::move(item));
+        s.names.push_back(name);
+    }
+    if (archive) {
+        if (free_slot) {
+            request.items.push_back({portablekit::game().save_archive->new_entry, {}, false});
+            s.names.push_back(*free_slot);
+            ++choosable;
+        }
+        std::stable_sort(stored.begin(), stored.end(), [](const ArchiveItem &a, const ArchiveItem &b) {
+            return a.modified > b.modified;
+        });
+        for (auto &entry : stored) {
+            if (!entry.item.disabled && choosable++ == 0u) request.focus = request.items.size();
+            s.names.push_back(std::move(entry.slot));
+            request.items.push_back(std::move(entry.item));
+        }
     }
     // Nothing to choose from, or one save to load: no list, the first entry.
-    if (choosable == 0u || (choosable == 1u && mode == kListLoad)) return false;
+    if (choosable == 0u || (!archive && choosable == 1u && mode == kListLoad)) return false;
     s.answer.reset();
     return ui::open_game_choice(std::move(request),
                                 [](std::optional<std::size_t> chosen) { state().answer = chosen; });
@@ -556,6 +631,7 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
     }
     case kListSave: {
         const auto chosen = pick_from_list(memory, params, false);
+        if (!chosen) return result::kSaveAccessError;
         write_cstring(memory, params + param::kSaveName, *chosen, 20u);
         return do_save(memory, params, *chosen);
     }
@@ -604,6 +680,26 @@ std::uint32_t run_request(psprecomp::GuestMemory &memory, std::uint32_t params) 
 }
 
 } // namespace
+
+std::vector<std::string> list_other_game_saves() {
+    std::vector<std::string> names;
+    if (const auto donor = savedata::read_only_save())
+        names.push_back(donor->files.game_name + donor->files.save_name);
+    for (const auto &other : game().other_game_saves) {
+        const auto stick = other_game_stick(other);
+        if (stick.empty()) continue;
+        const std::string_view game_name = other.game_name;
+        std::error_code error;
+        for (std::filesystem::directory_iterator at(savedata::savedata_root(stick), error), end;
+             at != end && !error; at.increment(error)) {
+            const auto name = install::path_to_utf8(at->path().filename());
+            if (name.starts_with(game_name) &&
+                savedata::save_exists(stick, {other.game_name, name.substr(game_name.size()), {}, {}}))
+                names.push_back(name);
+        }
+    }
+    return names;
+}
 
 void register_savedata(HleRegistrar &hle, const std::filesystem::path &memory_stick) {
     state().memory_stick = memory_stick;

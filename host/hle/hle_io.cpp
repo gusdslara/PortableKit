@@ -301,7 +301,7 @@ void write_stat(psprecomp::GuestMemory &memory, std::uint32_t address, bool dire
                 std::uint32_t lba) {
     for (std::uint32_t i = 0; i < 88u; ++i) memory.store8(address + i, 0u);
     memory.store32(address, (directory ? 0x1000u : 0x2000u) | 0x1FFu);
-    memory.store32(address + 4u, (directory ? 0x10u : 0x20u) | 0x7u);
+    memory.store32(address + 4u, directory ? 0x10u : 0x20u);
     store64(memory, address + 8u, size);
     const std::time_t now = std::time(nullptr);
     write_date_time(memory, address + 16u, now);
@@ -400,6 +400,8 @@ std::int64_t read_guest_file(const std::string &path, std::uint64_t offset, std:
     io().files.erase(static_cast<std::uint32_t>(fd));
     return static_cast<std::int64_t>(count);
 }
+
+IsoImage *mounted_disc() { return io().disc.get(); }
 
 namespace {
 
@@ -868,12 +870,19 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, con
         const std::string path = read_cstring(rt.memory(), arg(ctx, 0), 256u);
         const SplitPath split = split_path(path);
         bool exists = false;
+        std::vector<std::string> other_saves;
         if (split.device == Device::Disc && io().disc) {
             const auto entry = io().disc->find(split.path);
             exists = split.path.empty() || (entry && entry->directory);
         } else if (split.device == Device::MemoryStick) {
             std::error_code ec;
             exists = std::filesystem::is_directory(host_path(split.path), ec);
+            if (split.path == "PSP/SAVEDATA") {
+                other_saves = list_other_game_saves();
+                const auto simulated = savedata::simulated_saves();
+                other_saves.insert(other_saves.end(), simulated.begin(), simulated.end());
+                exists |= !other_saves.empty();
+            }
         }
         if (!exists) {
             std::cerr << "[io] dopen " << path << " -> not found\n";
@@ -905,10 +914,9 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, con
                 file.entries.push_back({install::path_to_utf8(entry.path().filename()), directory,
                                         directory ? 0u : entry.file_size(size_ec), 0u});
             }
-            if (split.path == "PSP/SAVEDATA")
-                for (const std::string &name : savedata::simulated_saves())
-                    if (std::ranges::none_of(file.entries, [&](const auto &e) { return e.name == name; }))
-                        file.entries.push_back({name, true, 0u, 0u});
+            for (const auto &name : other_saves)
+                if (std::ranges::none_of(file.entries, [&](const auto &e) { return e.name == name; }))
+                    file.entries.push_back({name, true, 0u, 0u});
         }
         const std::uint32_t fd = io().next_fd++;
         io().files.emplace(fd, std::move(file));
@@ -1014,6 +1022,17 @@ void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, con
             break;
         case 0x02425823u: // fatms inserted
             if (output != 0u && output_length >= 4u) memory.store32(output, 1u);
+            break;
+        case 0x02425824u: // memory stick write protection
+            if (split_path(device).device != Device::MemoryStick) {
+                kernel().finish(ctx, io_error::kDeviceNotFound);
+                return;
+            }
+            if (output_length != 4u || !memory.contains(output, 4u)) {
+                kernel().finish(ctx, io_error::kInvalidArgument);
+                return;
+            }
+            memory.store32(output, 0u);
             break;
         // A pair of commands on the UMD device that ask the drive to read a
         // range of sectors ahead of the game reading them. What each one is
