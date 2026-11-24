@@ -398,8 +398,25 @@ void apctl_connect() {
     apctl_move(kApctlGotIp, kApctlEventGetIp);
 }
 
-// The address the PSP reports as its own: this machine's on its network.
+// The address the PSP reports as its own: this machine's on its network, the
+// one its default route leaves from. Games hand it to UPnP as the mapping's
+// internal client and to their servers as the LAN endpoint, so a virtual
+// adapter listed first (Hyper-V, Docker, a VPN without the default route) must
+// not stand in for it. A UDP socket connected to an outside address sends
+// nothing; the system picks its source by route. Without a route, the first
+// address listed.
 std::string own_ip() {
+    net::WinsockSession winsock;
+    if (const net::Socket s = ::socket(AF_INET, SOCK_DGRAM, 0); s != net::kNoSocket) {
+        const net::Address outside = net::Address::ipv4_address(htonl(0xC0000201u), 9u);  // 192.0.2.1, TEST-NET-1
+        sockaddr_in local{};
+        socklen_t size = sizeof local;
+        const bool routed = ::connect(s, reinterpret_cast<const sockaddr *>(&outside.storage), outside.length) == 0 &&
+                            ::getsockname(s, reinterpret_cast<sockaddr *>(&local), &size) == 0 &&
+                            local.sin_addr.s_addr != 0u;
+        net::close_socket(s);
+        if (routed) return net::Address::ipv4_address(local.sin_addr.s_addr, 0u).host();
+    }
     for (const adhoc::LocalAddress &address : adhoc::local_addresses())
         if (address.address.find(':') == std::string::npos) return address.address;
     return "127.0.0.1";
