@@ -442,7 +442,7 @@ void Launcher::confirm_recompile() {
         return;
     }
     const GameRecord &record = games_[selected_];
-    begin_panel("##confirm", "Recompile from scratch?", record.title, false);
+    begin_panel("##confirm", "Recompile from scratch", record.title, false);
     begin_content();
     ImGui::Dummy({0.0f, font() * 0.4f});
     paragraph("This discards " + human_bytes(cache_bytes(record)) + " of compiled code for " + record.title +

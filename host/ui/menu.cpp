@@ -1631,7 +1631,7 @@ bool Menu::confirm_dialog() {
         }
         confirm_opened_ = true;
         const bool quit = confirm_ == Confirm::Quit;
-        heading(quit ? "Quit the game?" : "Set up game data again?");
+        heading(quit ? "Quit the game" : "Set up game data again");
         paragraph(quit ? "Progress since your last save is lost."
                        : std::string(portablekit::game().project_name) + " closes the game and opens the setup, where you choose the disc image again. "
                          "Progress since your last save is lost.",

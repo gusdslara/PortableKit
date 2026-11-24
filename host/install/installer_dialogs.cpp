@@ -149,7 +149,7 @@ public:
                                  ") and passed its checks.\n\n"
                                  "Copy it into " + std::string(portablekit::game().project_name) + "'s data folder (recommended, " +
                                  size +
-                                 "), so the game keeps working if the original is moved or deleted?\n\n"
+                                 "), so the game keeps working if the original is moved or deleted.\n\n"
                                  "Or use it where it is, to save space. The image must then stay at:\n" +
                                  path_to_utf8(image) + "\n\nData folder:\n" + path_to_utf8(data_dir);
         switch (ask(SDL_MESSAGEBOX_INFORMATION, kTitle, text,

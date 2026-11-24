@@ -557,7 +557,7 @@ void confirm_backup_screen(bool back) {
         go(Stage::Backup);
         return;
     }
-    section("Replace the earlier backup?");
+    section("Replace the earlier backup");
     ImGui::Indent(px(16.0f));
     paragraph(utf8(s.backup_target) + " already holds a backup of " + names_text(s.backup_conflicts) +
               ". Backing up again replaces it with your saves as they are now.");
