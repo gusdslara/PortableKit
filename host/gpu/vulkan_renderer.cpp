@@ -1044,6 +1044,21 @@ struct VulkanRenderer::Impl {
     std::future<bool> capture_writer;
     std::string capture_written;
     bool capture_recorded{};
+    // <prefix>_SCREENSHOT_BURST=N: F12 copies the game's picture of the next
+    // N presents, each where its present left it, and writes them once the
+    // last is done: what frame interpolation shows from one present to the
+    // next. presenting_t is the blend factor of the present being made.
+    struct BurstFrame {
+        VkBuffer buffer{};
+        VkDeviceMemory memory{};
+        VkExtent2D extent{};
+        float t{};
+    };
+    std::vector<BurstFrame> burst_frames;
+    std::uint32_t burst_left{};
+    std::string burst_prefix;
+    float presenting_t{-1.0f};
+    void finish_burst();
 
     // Performance overlay: drawn on the CPU, copied through a mapped staging
     // buffer into a small image and scaled onto the swapchain image after the
@@ -3747,6 +3762,38 @@ void VulkanRenderer::Impl::submit_and_present(VkCommandBuffer commands, VkFence 
             vkCmdClearColorImage(commands, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &background, 1u,
                                  &range);
         }
+        if (burst_left != 0u && source != VK_NULL_HANDLE && (swapchain_usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0u) {
+            BurstFrame frame{};
+            VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+            buffer_info.size = static_cast<VkDeviceSize>(swapchain_extent.width) * swapchain_extent.height * 4u;
+            buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            if (vkCreateBuffer(device, &buffer_info, nullptr, &frame.buffer) == VK_SUCCESS) {
+                VkMemoryRequirements requirements{};
+                vkGetBufferMemoryRequirements(device, frame.buffer, &requirements);
+                VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+                allocate.allocationSize = requirements.size;
+                allocate.memoryTypeIndex = find_memory_type(
+                    requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                if (vkAllocateMemory(device, &allocate, nullptr, &frame.memory) == VK_SUCCESS) {
+                    vkBindBufferMemory(device, frame.buffer, frame.memory, 0u);
+                    transition(commands, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                    VkBufferImageCopy copy{};
+                    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
+                    copy.imageExtent = {swapchain_extent.width, swapchain_extent.height, 1u};
+                    vkCmdCopyImageToBuffer(commands, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.buffer, 1u, &copy);
+                    transition(commands, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    frame.extent = swapchain_extent;
+                    frame.t = presenting_t;
+                    burst_frames.push_back(frame);
+                    --burst_left;
+                } else {
+                    vkDestroyBuffer(device, frame.buffer, nullptr);
+                    burst_left = 0u;
+                }
+            } else {
+                burst_left = 0u;
+            }
+        }
         VkImageLayout layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         // A window capture copies the image as it stands: an F12 screenshot
         // before the overlay and the interface are drawn on it, a scripted
@@ -3841,6 +3888,37 @@ void VulkanRenderer::Impl::submit_and_present(VkCommandBuffer commands, VkFence 
     }
     if (main_frame) recording = false;
     if (capture) write_capture(fence);
+    if (burst_left == 0u && !burst_frames.empty()) finish_burst();
+}
+
+void VulkanRenderer::Impl::finish_burst() {
+    vkDeviceWaitIdle(device);
+    const bool bgra = swapchain_format == VK_FORMAT_B8G8R8A8_UNORM || swapchain_format == VK_FORMAT_B8G8R8A8_SRGB;
+    std::vector<std::vector<std::uint8_t>> images;
+    std::vector<BurstFrame> frames;
+    for (BurstFrame &frame : burst_frames) {
+        void *mapped = nullptr;
+        if (vkMapMemory(device, frame.memory, 0u, VK_WHOLE_SIZE, 0u, &mapped) == VK_SUCCESS) {
+            const auto *pixels = static_cast<const std::uint8_t *>(mapped);
+            images.emplace_back(pixels, pixels + std::size_t(frame.extent.width) * frame.extent.height * 4u);
+            frames.push_back(frame);
+            vkUnmapMemory(device, frame.memory);
+        }
+        vkDestroyBuffer(device, frame.buffer, nullptr);
+        vkFreeMemory(device, frame.memory, nullptr);
+    }
+    burst_frames.clear();
+    std::thread([images = std::move(images), frames = std::move(frames), prefix = burst_prefix, bgra] {
+        for (std::size_t i = 0; i < images.size(); ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "%03zu.png", i);
+            const bool written = write_png(install::path_from_utf8(prefix + name), images[i], frames[i].extent.width,
+                                           frames[i].extent.height, bgra, true);
+            std::printf("[render] burst %s%s: present at t %.3f%s\n", prefix.c_str(), name,
+                        static_cast<double>(frames[i].t), written ? "" : " (not written)");
+            std::fflush(stdout);
+        }
+    }).detach();
 }
 
 // Writes the image copied by submit_and_present once its frame has finished.
@@ -5449,8 +5527,22 @@ bool VulkanRenderer::pump_events() {
             settings::save();
         }
 #endif
-        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12 && !event.key.repeat &&
-            impl_->capture_path.empty()) {
+        static const std::uint32_t burst = [] {
+            const char *text = portablekit::env("SCREENSHOT_BURST");
+            return text != nullptr ? static_cast<std::uint32_t>(std::min(std::strtoul(text, nullptr, 10), 240ul)) : 0u;
+        }();
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12 && !event.key.repeat && burst != 0u) {
+            if (impl_->burst_left == 0u && impl_->burst_frames.empty()) {
+                const auto folder = install::user_data_directory() / install::kScreenshotFolder;
+                std::error_code ec;
+                std::filesystem::create_directories(folder, ec);
+                impl_->burst_prefix = install::path_to_utf8(
+                    folder / ("burst-" + savedata::timestamp_for_path(std::chrono::system_clock::now()) + "-"));
+                impl_->burst_left = burst;
+                std::cout << "[render] burst of " << burst << " presents -> " << impl_->burst_prefix << std::endl;
+            }
+        } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12 && !event.key.repeat &&
+                   impl_->capture_path.empty()) {
             try {
                 const auto folder = install::user_data_directory() / install::kScreenshotFolder;
                 std::filesystem::create_directories(folder);
@@ -7801,7 +7893,9 @@ bool VulkanRenderer::Impl::present_between(const pacing::PresentClock::Present &
     }
     ui_draw_data = frame_ui;
     show_flat = image == older_image.color ? older_frame.flat : newer_frame.flat;
+    presenting_t = present.t;
     submit_and_present(commands, fence, image, true, false);
+    presenting_t = -1.0f;
     // <prefix>_INTERPOLATION_EXTRA_MS: busy CPU time added to each blended
     // present, to try the step-down on a fast machine as if it were a slow one.
     static const double extra_ms = [] {
