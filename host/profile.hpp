@@ -323,6 +323,10 @@ struct GameProfile {
     // controls and reset with "Restore audio defaults".
     void (*draw_audio_settings)() = nullptr;
     void (*reset_audio_settings)() = nullptr;
+    // The same for the Network tab, drawn under the dedicated server and
+    // reset with "Restore network defaults".
+    void (*draw_network_settings)() = nullptr;
+    void (*reset_network_settings)() = nullptr;
     // Optional screen of the port's own, opened from one of those controls.
     // Draws it and returns true while it is open; `back` is the back button.
     bool (*game_settings_screen)(bool back) = nullptr;

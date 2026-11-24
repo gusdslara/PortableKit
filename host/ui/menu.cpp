@@ -1401,6 +1401,7 @@ void Menu::network() {
         }
         if (invalid_online_server) info_row("Custom server", "Enter a host or host:port (1–65535).");
     }
+    if (portablekit::game().draw_network_settings) portablekit::game().draw_network_settings();
     play_together();
     section("Ad hoc play");
     if (toggle_row("Ad hoc play", s.adhoc,
@@ -1513,8 +1514,10 @@ void Menu::network() {
 
     ImGui::Dummy({0.0f, font_gap()});
     if (button_row("Restore network defaults",
-                   {false, {}, "Restore the default online service, turn ad hoc play off and clear the ad hoc server, "
-                               "nickname and GPS location. The online service changes after restarting."})) {
+                   {false, {}, "Restore the default online service and the game's own options here, turn ad hoc play "
+                               "off and clear the ad hoc server, nickname and GPS location. The online service "
+                               "changes after restarting."})) {
+        if (portablekit::game().reset_network_settings) portablekit::game().reset_network_settings();
         const settings::Settings &defaults = settings::defaults();
         const auto restore = [&](const char *key, auto &value, const auto &fallback) {
             if (settings::overridden_by(key).empty()) value = fallback;
