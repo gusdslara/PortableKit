@@ -8211,6 +8211,11 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     // is spread over those presents instead, from where it was to where it
     // goes; <prefix>_INTERPOLATION_NO_THROUGH_RAMP blends it by `t`.
     static const bool no_ramp = portablekit::env("INTERPOLATION_NO_THROUGH_RAMP") != nullptr;
+    // A sprite's colour channel that moves more than this in one frame, with
+    // none moving the frame before, switched rather than faded (a highlight);
+    // <prefix>_INTERPOLATION_THROUGH_COLOR_FADE fades it as any other.
+    static const bool color_fades = portablekit::env("INTERPOLATION_THROUGH_COLOR_FADE") != nullptr;
+    constexpr float kColorSwitch = 64.0f;
     const float ramp_from =
         no_ramp ? 0.0f : std::clamp(static_cast<float>(present_clock.lead_us()) / span_us, 0.0f, 0.9f);
     const float ramped = ahead ? s : std::clamp((t - ramp_from) / (1.0f - ramp_from), 0.0f, 1.0f);
@@ -8607,6 +8612,14 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 if (first != kNone && first + drawn.vertex_count <= through_carried.size())
                     carry = through_carried.data() + first;
             }
+            // Between the frames, the older frame's own steps (the pair before):
+            // whether a colour was already fading.
+            const std::array<float, kThroughSteps> *stepped_before = nullptr;
+            if (!ahead) {
+                const std::uint32_t first = older_group < through_arrived.size() ? through_arrived[older_group] : kNone;
+                if (first != kNone && first + drawn.vertex_count <= through_stepped.size())
+                    stepped_before = through_stepped.data() + first;
+            }
             // One attribute at this present, from its value in the frame drawn
             // (`from`) and in its partner's (`to`), `l` its carry.
             const auto at_present = [&](float from, float to, float l) {
@@ -8647,8 +8660,24 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                         blended.nz = at_present(a[v].nz, b[v].nz, l[10]);
                         blended.w = at_present(a[v].w, b[v].w, l[11]);
                     }
-                    // A fade is the vertex colour's alpha stepping each frame.
-                    if (a[v].color != b[v].color || l[2] != 0.0f || l[3] != 0.0f || l[4] != 0.0f || l[5] != 0.0f) {
+                    // A fade is the vertex colour's alpha stepping each frame. A
+                    // colour that jumps, far more than it changed the frame
+                    // before (a highlight leaving a row that pulsed, or reaching
+                    // one), switches as its sprite starts moving instead: fading
+                    // through the colours between left a faint trail of the
+                    // highlight behind.
+                    bool switched = false;
+                    if (!ahead && !color_fades && a[v].color != b[v].color) {
+                        const std::array<float, kThroughSteps> &before = stepped_before != nullptr ? stepped_before[v] : kNoCarry;
+                        for (std::uint32_t c = 0u; c < 4u; ++c) {
+                            const float jump = std::fabs(static_cast<float>((b[v].color >> (8u * c)) & 0xFFu) -
+                                                         static_cast<float>((a[v].color >> (8u * c)) & 0xFFu));
+                            switched = switched || (jump > kColorSwitch && jump > 4.0f * std::fabs(before[2u + c]));
+                        }
+                    }
+                    if (switched) {
+                        blended.color = t > ramp_from ? b[v].color : a[v].color;
+                    } else if (a[v].color != b[v].color || l[2] != 0.0f || l[3] != 0.0f || l[4] != 0.0f || l[5] != 0.0f) {
                         std::uint32_t color = 0u;
                         for (std::uint32_t c = 0u; c < 4u; ++c) {
                             const float value = at_present(static_cast<float>((a[v].color >> (8u * c)) & 0xFFu),
