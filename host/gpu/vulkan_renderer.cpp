@@ -8212,10 +8212,11 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     // goes; <prefix>_INTERPOLATION_NO_THROUGH_RAMP blends it by `t`.
     static const bool no_ramp = portablekit::env("INTERPOLATION_NO_THROUGH_RAMP") != nullptr;
     // A sprite's colour channel that moves more than this in one frame, with
-    // none moving the frame before, switched rather than faded (a highlight);
+    // none moving the frame before, switched rather than faded (a highlight:
+    // a list's grey to red moves its channels 42 to 60);
     // <prefix>_INTERPOLATION_THROUGH_COLOR_FADE fades it as any other.
     static const bool color_fades = portablekit::env("INTERPOLATION_THROUGH_COLOR_FADE") != nullptr;
-    constexpr float kColorSwitch = 64.0f;
+    constexpr float kColorSwitch = 32.0f;
     const float ramp_from =
         no_ramp ? 0.0f : std::clamp(static_cast<float>(present_clock.lead_us()) / span_us, 0.0f, 0.9f);
     const float ramped = ahead ? s : std::clamp((t - ramp_from) / (1.0f - ramp_from), 0.0f, 1.0f);
