@@ -831,6 +831,7 @@ struct VulkanRenderer::Impl {
     settings::PresentMode requested_present{settings::PresentMode::Fifo};
     settings::Aspect aspect{settings::Aspect::Original};
     std::uint32_t requested_scale{2u};  // multiples of 480x272; 0: the window's size
+    float render_fraction{1.0f};        // of that, drawn (settings render_percent)
     // A target size the window asks for, applied once it has held for
     // kSettleFrames frames; a changed setting applies at the next chance.
     VkExtent2D pending_extent{};
@@ -2185,6 +2186,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     impl.config = config;
     const settings::Settings &player = settings::current();
     impl.requested_scale = std::min(player.internal_scale, settings::kMaxInternalScale);
+    impl.render_fraction = static_cast<float>(std::clamp(player.render_percent, settings::kMinRenderPercent, 100u)) / 100.0f;
     // Until the window's size is known, which Auto and Fill need.
     const std::uint32_t scale = impl.requested_scale != 0u ? impl.requested_scale : 2u;
     impl.target_extent = {kPspWidth * scale, kPspHeight * scale};
@@ -5672,13 +5674,21 @@ VkExtent2D VulkanRenderer::Impl::wanted_target_extent() const {
         // draw finer than the screen shows (a watch's 432 pixels need 1x).
         else scale = std::min(scale, covering);
 #endif
-        return {kPspWidth * scale, kPspHeight * scale};
+        const double drawn = static_cast<double>(scale) * render_fraction;
+        return {static_cast<std::uint32_t>(std::max(1.0, std::round(kPspWidth * drawn))),
+                static_cast<std::uint32_t>(std::max(1.0, std::round(kPspHeight * drawn)))};
     }
     // Fill: the window's shape, 272 lines per step or the window's own lines.
     const double shape = std::clamp(window_width / std::max(window_height, 1.0), 0.25, 8.0);
     double lines = requested_scale != 0u ? static_cast<double>(kPspHeight * requested_scale)
                                          : std::clamp(window_height, static_cast<double>(kPspHeight),
                                                       static_cast<double>(kMaxAutoLines));
+#if defined(__ANDROID__)
+    // Never finer than the picture on the screen: a watch's 16:9 picture
+    // inside its circle is about 210 lines, fewer than the PSP's 272.
+    if (requested_scale != 0u) lines = std::min(lines, std::max(window_height, 1.0));
+#endif
+    lines = std::max(lines * render_fraction, 64.0);
     lines = std::min(lines, kMaxTargetWidth / shape);
     const auto height = static_cast<std::uint32_t>(std::max(1.0, std::round(lines)));
     const auto width = static_cast<std::uint32_t>(
@@ -5782,6 +5792,14 @@ void VulkanRenderer::Impl::resize_targets(VkExtent2D extent) {
 void VulkanRenderer::set_internal_scale(std::uint32_t scale) {
     if (!impl_) return;
     impl_->requested_scale = std::min(scale, settings::kMaxInternalScale);
+    impl_->resize_now = true;
+    impl_->follow_window();
+}
+
+void VulkanRenderer::set_render_percent(std::uint32_t percent) {
+    if (!impl_) return;
+    impl_->render_fraction =
+        static_cast<float>(std::clamp(percent, settings::kMinRenderPercent, 100u)) / 100.0f;
     impl_->resize_now = true;
     impl_->follow_window();
 }

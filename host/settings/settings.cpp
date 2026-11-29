@@ -169,6 +169,10 @@ const std::vector<Field> &fields() {
              std::uint32_t value = s.internal_scale;
              if (parse_scale(t, value)) s.internal_scale = value;
          }},
+        {"video.render_percent", "RENDER_PERCENT",
+         [](Settings &s, const std::string &t) { return parse_uint(t, kMinRenderPercent, 100u, s.render_percent); },
+         [](const Settings &s) { return std::to_string(s.render_percent); },
+         [](Settings &s, const char *t) { parse_uint(t, kMinRenderPercent, 100u, s.render_percent); }},
         {"video.window_scale", nullptr,
          [](Settings &s, const std::string &t) { return parse_uint(t, 1u, kMaxWindowScale, s.window_scale); },
          [](const Settings &s) { return std::to_string(s.window_scale); }, nullptr},

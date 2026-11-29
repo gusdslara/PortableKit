@@ -195,6 +195,8 @@ public:
     // settings::current() in initialize(). A scale of 0 follows the window's
     // size in pixels, including every later change of it.
     void set_internal_scale(std::uint32_t scale);
+    // The share of the internal resolution drawn (settings::Settings::render_percent).
+    void set_render_percent(std::uint32_t percent);
     void set_window_scale(std::uint32_t scale);
     void set_fullscreen(bool fullscreen);
     void set_present_mode(settings::PresentMode mode);

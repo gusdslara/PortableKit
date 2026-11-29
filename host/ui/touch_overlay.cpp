@@ -17,7 +17,7 @@ ImU32 colour(int r, int g, int b, float alpha) {
 
 // The PSP's symbols drawn as shapes, so no font has to carry them.
 void draw_symbol(ImDrawList *list, Control control, ImVec2 c, float r, ImU32 ink, float thickness) {
-    const float s = r * 0.42f;
+    const float s = r * 0.5f;
     switch (control) {
     case Control::Triangle:
         list->AddTriangle({c.x, c.y - s}, {c.x + s * 0.95f, c.y + s * 0.65f}, {c.x - s * 0.95f, c.y + s * 0.65f}, ink,
@@ -55,28 +55,41 @@ void draw_touch_controls(const input::touch::Controls &controls, float opacity) 
     ImDrawList *list = ImGui::GetBackgroundDrawList();
     const input::touch::Layout &layout = controls.layout();
     const float base = std::clamp(opacity, 0.1f, 1.0f);
-    // PSP colours for the symbols.
-    const ImU32 symbol_colours[] = {colour(64, 224, 176, base), colour(240, 96, 112, base),
-                                    colour(128, 160, 255, base), colour(232, 144, 208, base)};
+    // As the Wear OS ports draw them: the PSP symbol alone, in its colour,
+    // over a soft dark shadow so it reads on any picture, and a faint ring for
+    // where the thumb lands. No filled disc hides the game. Held, the symbol
+    // turns white and the ring fills a little.
+    const ImU32 symbol_colours[] = {colour(46, 213, 115, base), colour(255, 71, 87, base),
+                                    colour(91, 134, 229, base), colour(243, 104, 224, base)};
+    const ImU32 shoulder_colours[] = {colour(64, 158, 255, base), colour(255, 75, 75, base)};
     for (std::size_t i = 0; i < input::touch::kControls; ++i) {
         const auto control = static_cast<Control>(i);
         const Circle &circle = layout.controls[i];
         const ImVec2 c{circle.centre.x, circle.centre.y};
         const bool held = controls.held(control);
-        const float thickness = std::max(1.5f, circle.radius * 0.08f);
-        list->AddCircleFilled(c, circle.radius, colour(0, 0, 0, base * (held ? 0.55f : 0.3f)));
-        // A dark edge under the light one keeps the outline visible on a bright picture.
-        list->AddCircle(c, circle.radius + thickness, colour(0, 0, 0, base * 0.6f), 0, thickness);
-        list->AddCircle(c, circle.radius, colour(255, 255, 255, base * (held ? 1.0f : 0.8f)), 0, thickness);
-        if (held) list->AddCircleFilled(c, circle.radius * 0.92f, colour(255, 255, 255, base * 0.35f));
-        const ImU32 ink = i < 4u ? symbol_colours[i] : colour(255, 255, 255, base);
+        const float thickness = std::max(1.5f, circle.radius * 0.09f);
+        list->AddCircle(c, circle.radius, colour(255, 255, 255, base * (held ? 0.5f : 0.16f)), 0,
+                        std::max(1.0f, thickness * 0.5f));
+        if (held) list->AddCircleFilled(c, circle.radius, colour(255, 255, 255, base * 0.18f));
+        ImU32 ink = colour(255, 255, 255, base);
+        if (i < 4u) ink = symbol_colours[i];
+        else if (control == Control::L) ink = shoulder_colours[0];
+        else if (control == Control::R) ink = shoulder_colours[1];
+        if (held) ink = colour(255, 255, 255, 1.0f);
+        const ImU32 shadow = colour(0, 0, 0, base * 0.7f);
         if (const char *text = label(control)) {
             ImFont *font = ImGui::GetFont();
-            const float size = circle.radius * (text[1] == '\0' ? 0.9f : 0.42f);
+            const float size = circle.radius * (text[1] == '\0' ? 1.0f : 0.42f);
             const ImVec2 extent = font->CalcTextSizeA(size, 1e9f, 0.0f, text);
-            list->AddText(font, size, {c.x - extent.x * 0.5f, c.y - extent.y * 0.5f}, ink, text);
+            const ImVec2 at{c.x - extent.x * 0.5f, c.y - extent.y * 0.5f};
+            const float offset = std::max(1.0f, size * 0.06f);
+            list->AddText(font, size, {at.x + offset, at.y + offset}, shadow, text);
+            list->AddText(font, size, at, ink, text);
         } else {
-            draw_symbol(list, control, c, circle.radius, ink, thickness * 1.3f);
+            const float stroke = thickness * (held ? 1.7f : 1.35f);
+            draw_symbol(list, control, {c.x + stroke * 0.4f, c.y + stroke * 0.6f}, circle.radius, shadow,
+                        stroke * 1.6f);
+            draw_symbol(list, control, c, circle.radius, ink, stroke);
         }
     }
     // The D-pad: a cross of four arms, each lit while held.

@@ -46,6 +46,9 @@ struct Settings {
     // Video
     std::uint32_t internal_scale{2u};  // render resolution, multiples of 480x272 (272 lines each); 0: the window's
     std::uint32_t window_scale{2u};    // windowed size, multiples of 480x272
+    // The share of the resolution above actually drawn, then scaled up to the
+    // screen: below 100 trades sharpness for a GPU's time (a watch's).
+    std::uint32_t render_percent{100u};
     bool fullscreen{};
     PresentMode present_mode{PresentMode::Fifo};
     Aspect aspect{Aspect::Original};
@@ -171,6 +174,7 @@ struct Settings {
 };
 
 inline constexpr std::uint32_t kMaxInternalScale = 8u;
+inline constexpr std::uint32_t kMinRenderPercent = 40u;
 inline constexpr std::uint32_t kMaxWindowScale = 4u;
 inline constexpr std::uint32_t kMaxFontWeight = 2u;
 inline constexpr float kMinMouseSensitivity = 0.01f;

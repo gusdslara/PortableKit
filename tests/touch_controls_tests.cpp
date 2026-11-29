@@ -48,7 +48,7 @@ void test_layout_fits(float width, float height, Insets insets, float size, cons
           "the shoulders are at the top");
     check(at(layout, Control::Triangle).centre.y < at(layout, Control::Cross).centre.y &&
               at(layout, Control::Square).centre.x < at(layout, Control::Circle).centre.x,
-          "the face buttons make the PSP's diamond");
+          "the face buttons keep the PSP's order");
 }
 
 void test_layouts() {

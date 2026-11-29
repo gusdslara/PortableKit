@@ -225,6 +225,18 @@ void Menu::video() {
             settings::save();
         }
     }
+    {
+        int percent = static_cast<int>(s.render_percent);
+        if (slider_row("Render scale", percent, static_cast<int>(settings::kMinRenderPercent), 100, 5, "%d%%",
+                       options_for("video.render_percent",
+                                   "Draws this share of the resolution above and scales it up to the screen. "
+                                   "Lower is softer and lighter on the GPU and the battery; a watch's small "
+                                   "screen hides it best."))) {
+            s.render_percent = static_cast<std::uint32_t>(percent);
+            renderer().set_render_percent(s.render_percent);
+            settings::save();
+        }
+    }
 #if !defined(__ANDROID__)
     // A phone is always full screen: no window to size.
     {
@@ -467,6 +479,7 @@ void Menu::video() {
             if (settings::overridden_by(key).empty()) value = fallback;
         };
         restore("video.internal_scale", s.internal_scale, d.internal_scale);
+        restore("video.render_percent", s.render_percent, d.render_percent);
         restore("video.fullscreen", s.fullscreen, d.fullscreen);
         restore("video.window_scale", s.window_scale, d.window_scale);
         restore("video.aspect", s.aspect, d.aspect);
@@ -487,6 +500,7 @@ void Menu::video() {
         restore("text.font", s.font, d.font);
         restore("text.weight", s.font_weight, d.font_weight);
         renderer().set_internal_scale(s.internal_scale);
+        renderer().set_render_percent(s.render_percent);
         renderer().set_fullscreen(s.fullscreen);
         renderer().set_window_scale(s.window_scale);
         renderer().set_aspect(s.aspect);

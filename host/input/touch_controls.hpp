@@ -14,7 +14,8 @@
 // The left of the screen is the movement stick, a floating one: it appears
 // where the thumb lands and follows the thumb when it is dragged beyond its
 // reach. A fixed D-pad sits at the left edge, half way down, for the game's
-// menus: above where a thumb rests to walk, below L. The right holds the four face buttons in the PSP's diamond, L and R
+// menus: above where a thumb rests to walk, below L. The right holds the four face buttons on an arc about
+// the bottom-right corner (a ring along the bezel on a watch), L and R
 // sit at the top corners, Start, Select and the menu button small at the top
 // centre. A drag anywhere else on the right half turns the camera, as the
 // mouse does. Every finger is independent, so moving, turning and pressing

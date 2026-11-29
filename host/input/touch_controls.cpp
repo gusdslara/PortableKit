@@ -81,20 +81,31 @@ Layout make_layout(float width, float height, Insets insets, float size, bool dp
     const float top = insets.top;
     const float right = width - insets.right;
     const float bottom = height - insets.bottom;
-    // A face button about 9 mm across on a phone held sideways: the short side
+    // A face button about 8 mm across on a phone held sideways: the short side
     // is what the thumbs span, whatever the screen's shape.
     const float unit = std::min(height, width * 9.0f / 16.0f) * std::clamp(size, 0.5f, 2.0f);
-    const float face = unit * 0.075f;
-    const float spread = face * 1.45f;
-    const Point diamond{right - spread - face * 1.6f, bottom - spread - face * 1.5f};
+    const float face = unit * 0.068f;
+    // The face buttons on an arc about the bottom-right corner, where the
+    // right thumb pivots, as the Wear OS ports lay them along the bezel:
+    // Triangle at the top of the arc, then Circle on the edge, Square inside
+    // it and Cross nearest the bottom. Each is a thumb's sweep from the next,
+    // and the thumb rests in the corner without pressing any of them.
+    constexpr float kPi = 3.14159265f;
+    const Point pivot{right - face * 1.1f, bottom - face * 1.1f};
+    const float arc = unit * 0.37f;
+    const auto on_arc = [&](float degrees) {
+        const float angle = degrees * kPi / 180.0f;
+        return Point{pivot.x + std::cos(angle) * arc, pivot.y - std::sin(angle) * arc};
+    };
     auto &c = layout.controls;
-    c[static_cast<std::size_t>(Control::Triangle)] = {{diamond.x, diamond.y - spread}, face};
-    c[static_cast<std::size_t>(Control::Circle)] = {{diamond.x + spread, diamond.y}, face};
-    c[static_cast<std::size_t>(Control::Cross)] = {{diamond.x, diamond.y + spread}, face};
-    c[static_cast<std::size_t>(Control::Square)] = {{diamond.x - spread, diamond.y}, face};
+    c[static_cast<std::size_t>(Control::Triangle)] = {on_arc(92.0f), face};
+    c[static_cast<std::size_t>(Control::Circle)] = {on_arc(116.0f), face};
+    c[static_cast<std::size_t>(Control::Square)] = {on_arc(140.0f), face};
+    c[static_cast<std::size_t>(Control::Cross)] = {on_arc(164.0f), face};
     const float shoulder = face * 1.05f;
     c[static_cast<std::size_t>(Control::L)] = {{left + shoulder * 1.6f, top + shoulder * 1.4f}, shoulder};
-    c[static_cast<std::size_t>(Control::R)] = {{right - shoulder * 1.6f, top + shoulder * 1.4f}, shoulder};
+    // R stands in from the corner, clear of Triangle at the top of the arc.
+    c[static_cast<std::size_t>(Control::R)] = {{right - shoulder * 3.0f, top + shoulder * 1.4f}, shoulder};
     const float small = face * 0.55f;
     const float middle = (left + right) * 0.5f;
     c[static_cast<std::size_t>(Control::Select)] = {{middle - small * 3.0f, top + small * 1.6f}, small};
