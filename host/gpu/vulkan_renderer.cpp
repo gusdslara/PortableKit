@@ -55,6 +55,7 @@
 #include <utility>
 #include <set>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace portablekit::gpu {
@@ -714,6 +715,20 @@ struct VulkanRenderer::Impl {
         if (right - left < 16 || bottom - top < 16) return;
         content_rect = {{left, top},
                         {static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)}};
+        // A watch (Wear OS): a square or round face. Its corners may not be
+        // visible, so the picture and the menus take the largest 16:9
+        // rectangle inside the circle the screen's short side spans.
+        const auto full_w = static_cast<double>(swapchain_extent.width);
+        const auto full_h = static_cast<double>(swapchain_extent.height);
+        if (std::max(full_w, full_h) / std::min(full_w, full_h) < 1.2) {
+            const double diameter = std::min(full_w, full_h);
+            const double angle = std::atan2(9.0, 16.0);
+            const auto inner_w = static_cast<std::int32_t>(std::lround(diameter * std::cos(angle)));
+            const auto inner_h = static_cast<std::int32_t>(std::lround(diameter * std::sin(angle)));
+            content_rect = {{static_cast<std::int32_t>(std::lround((full_w - inner_w) / 2.0)),
+                             static_cast<std::int32_t>(std::lround((full_h - inner_h) / 2.0))},
+                            {static_cast<std::uint32_t>(inner_w), static_cast<std::uint32_t>(inner_h)}};
+        }
 #endif
     }
     std::vector<VkImage> swapchain_images;
@@ -7998,9 +8013,17 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                     continue;
                 std::uint64_t hash = 1469598103934665603ull;
                 const auto mix = [&hash](std::uint64_t value) { hash = (hash ^ value) * 1099511628211ull; };
-                mix(reinterpret_cast<std::uintptr_t>(group.state.pipeline));
-                mix(reinterpret_cast<std::uintptr_t>(group.state.texture));
-                mix(reinterpret_cast<std::uintptr_t>(group.state.palette));
+                // Non-dispatchable handles are pointers on 64-bit targets and
+                // 64-bit integers on 32-bit ones (armeabi-v7a, Wear OS).
+                const auto bits = [](auto handle) -> std::uint64_t {
+                    if constexpr (std::is_pointer_v<decltype(handle)>)
+                        return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(handle));
+                    else
+                        return static_cast<std::uint64_t>(handle);
+                };
+                mix(bits(group.state.pipeline));
+                mix(bits(group.state.texture));
+                mix(bits(group.state.palette));
                 mix(group.count);
                 mix(group.vertex_count);
                 mix(frame.summaries[group.first_draw].texture_address);

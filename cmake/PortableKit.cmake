@@ -676,7 +676,13 @@ function(_portablekit_add_overlay host_target meta_path output_dir)
         OUTPUT_NAME "${PORTABLEKIT_OVERLAY_PREFIX}"
         LIBRARY_OUTPUT_DIRECTORY "${output_dir}")
     if(PORTABLEKIT_ANDROID_APP)
-        # An APK only carries libraries named lib*.so.
-        set_target_properties(${target} PROPERTIES PREFIX "lib")
+        # An APK only carries libraries named lib*.so, and the host loads the
+        # libovl*.so among them (overlays.cpp), whatever the profile calls
+        # its overlay directories.
+        if(PORTABLEKIT_OVERLAY_PREFIX MATCHES "^ovl")
+            set_target_properties(${target} PROPERTIES PREFIX "lib")
+        else()
+            set_target_properties(${target} PROPERTIES PREFIX "libovl_")
+        endif()
     endif()
 endfunction()

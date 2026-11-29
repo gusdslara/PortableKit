@@ -57,6 +57,18 @@ void test_layouts() {
     test_layout_fits(2400.0f, 1080.0f, {128.0f, 0.0f, 0.0f, 0.0f}, 1.0f, "a cutout on the left is kept clear");
     test_layout_fits(2400.0f, 1080.0f, {0.0f, 0.0f, 128.0f, 0.0f}, 1.5f, "larger controls still fit");
     test_layout_fits(1280.0f, 800.0f, {}, 0.6f, "16:10 at a small size fits");
+    // Watches: round or square faces get the ring layout.
+    test_layout_fits(432.0f, 432.0f, {}, 1.0f, "a 432 px watch fits");
+    test_layout_fits(384.0f, 384.0f, {}, 1.3f, "a small watch at a larger size fits");
+    for (const float side : {384.0f, 432.0f, 480.0f}) {
+        const Layout round = make_layout(side, side, {}, 1.0f);
+        const float r = side * 0.5f;
+        bool inside = true;
+        for (const Circle &c : round.controls)
+            inside = inside && std::hypot(c.centre.x - r, c.centre.y - r) + c.radius <= r + 0.5f;
+        inside = inside && std::hypot(round.dpad.centre.x - r, round.dpad.centre.y - r) + round.dpad.radius <= r + 0.5f;
+        check(inside, "every control is inside a round watch face");
+    }
 }
 
 void test_stick_maths() {
