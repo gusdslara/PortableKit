@@ -362,12 +362,16 @@ bool gyro_turn(SDL_Gamepad *pad, SDL_Window *window, float &yaw_degrees, float &
         const float tau = 1.0f / (2.0f * 3.14159265f * cutoff);
         return 1.0f / (1.0f + tau / seconds);
     };
-    constexpr float kMinCutoff = 1.2f;   // Hz, holding still
-    constexpr float kBeta = 0.004f;      // Hz more per degree a second squared
+    constexpr float kMinCutoff = 0.8f;   // Hz, holding still
+    constexpr float kBeta = 0.003f;      // Hz more per degree a second squared
     constexpr float kSlopeCutoff = 1.0f; // Hz, for the rate of change itself
-    constexpr float kStill = 1.0f;       // degrees a second: below, nothing
-    constexpr float kEase = 4.0f;        // ... eased in up to this
-    constexpr float kMaxRate = 240.0f;   // degrees a second at most
+    constexpr float kStill = 2.0f;       // degrees a second: below, nothing
+    constexpr float kEase = 8.0f;        // ... eased in up to this
+    constexpr float kMaxRate = 180.0f;   // degrees a second at most
+    // Gyro sensitivity 100% turns the camera half as far as the device turns:
+    // the game's camera carries its own momentum on top, and one to one read
+    // as too fast in play (checked on a Galaxy S23 in PO).
+    constexpr float kGain = 0.5f;
     float smooth[2];
     for (int i = 0; i < 2; ++i) {
         const float slope = (rates[i] - s.gyro_rate[i]) / seconds;
@@ -386,7 +390,7 @@ bool gyro_turn(SDL_Gamepad *pad, SDL_Window *window, float &yaw_degrees, float &
         for (int i = 0; i < 2; ++i)
             smooth[i] = std::abs(rates[i]) <= kOldStill ? 0.0f : rates[i] - std::copysign(kOldStill, rates[i]);
     }
-    const float speed = settings_now.gyro_camera_speed;
+    const float speed = settings_now.gyro_camera_speed * (raw ? 1.0f : kGain);
     yaw_degrees = -smooth[0] * seconds * speed * (settings_now.invert_gyro_x ? -1.0f : 1.0f);
     pitch_degrees = -smooth[1] * seconds * speed * (settings_now.invert_gyro_y ? -1.0f : 1.0f);
     return yaw_degrees != 0.0f || pitch_degrees != 0.0f;
