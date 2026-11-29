@@ -1154,6 +1154,40 @@ void Menu::controls() {
         }
     }
 
+    section("Gyro camera");
+    {
+        if (toggle_row("Gyro camera", s.gyro_camera,
+                       options_for("input.gyro_camera",
+                                   "Turning the device turns the camera: turn it left or right to look around, "
+                                   "tip it to look up or down. A gamepad with a gyroscope works too. Holding "
+                                   "still does nothing, so you can settle your grip."))) {
+            s.gyro_camera = !s.gyro_camera;
+            settings::save();
+        }
+        const auto gyro_off = [&](RowOptions options) {
+            if (!s.gyro_camera && !options.disabled) {
+                options.disabled = true;
+                options.note = "Gyro camera is off";
+            }
+            return options;
+        };
+        int speed = static_cast<int>(std::lround(s.gyro_camera_speed * 100.0f));
+        if (slider_row("Gyro sensitivity", speed, 25, 400, 25, "%d%%",
+                       gyro_off(options_for("input.gyro_camera_speed",
+                                            "How far the camera turns for each degree the device turns.")))) {
+            s.gyro_camera_speed = static_cast<float>(speed) / 100.0f;
+            settings::save();
+        }
+        if (toggle_row("Invert gyro horizontally", s.invert_gyro_x, gyro_off(options_for("input.invert_gyro_x", "")))) {
+            s.invert_gyro_x = !s.invert_gyro_x;
+            settings::save();
+        }
+        if (toggle_row("Invert gyro vertically", s.invert_gyro_y, gyro_off(options_for("input.invert_gyro_y", "")))) {
+            s.invert_gyro_y = !s.invert_gyro_y;
+            settings::save();
+        }
+    }
+
     ImGui::Dummy({0.0f, font_gap()});
     if (button_row("Restore control defaults",
                    {false, {}, std::string("Every gamepad, keyboard, mouse, touch and name setting back to how ") +
@@ -1186,6 +1220,10 @@ void Menu::controls() {
         restore("input.touch_opacity", s.touch_opacity, d.touch_opacity);
         restore("input.touch_size", s.touch_size, d.touch_size);
         restore("input.touch_camera_speed", s.touch_camera_speed, d.touch_camera_speed);
+        restore("input.gyro_camera", s.gyro_camera, d.gyro_camera);
+        restore("input.gyro_camera_speed", s.gyro_camera_speed, d.gyro_camera_speed);
+        restore("input.invert_gyro_x", s.invert_gyro_x, d.invert_gyro_x);
+        restore("input.invert_gyro_y", s.invert_gyro_y, d.invert_gyro_y);
         restore("input.tilt", s.tilt, d.tilt);
         restore("input.tilt_mode", s.tilt_mode, d.tilt_mode);
         restore("input.tilt_full", s.tilt_full, d.tilt_full);

@@ -44,6 +44,14 @@ void set_game_roll(bool valid, float degrees);
 // either way. 0 in every other mode and while tilt controls are off.
 [[nodiscard]] float level_degrees();
 
+// Gyro camera (Settings::gyro_camera): the degrees the device turned since
+// the previous call, for the camera layer as a motion source. Yaw is the turn
+// about gravity, so it reads the same with a phone held upright and a watch
+// lying on the wrist; pitch is the turn about the screen's horizontal axis.
+// Signs as the camera layer's (positive yaw right, positive pitch down).
+// False while it is off, during the first call, or without a gyroscope.
+[[nodiscard]] bool gyro_turn(SDL_Gamepad *pad, SDL_Window *window, float &yaw_degrees, float &pitch_degrees);
+
 // For the menu: where the tilt comes from ("DualSense Wireless Controller:
 // gyroscope and accelerometer"), or why it cannot work.
 [[nodiscard]] std::string source();

@@ -16,7 +16,7 @@
 // non-inverted stick or mouse is pushed. Inversion belongs to each source.
 namespace portablekit::camera {
 
-enum class Source : std::uint8_t { Stick, Keys, Mouse, Touch, Count };
+enum class Source : std::uint8_t { Stick, Keys, Mouse, Touch, Gyro, Count };
 
 // Held speed from a rate source, each axis -1..1 of Camera speed.
 void set_rate(Source source, float yaw, float pitch);

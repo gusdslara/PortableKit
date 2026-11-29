@@ -50,6 +50,10 @@ struct State {
     float game_roll{};
     int traced_direction{};
     std::uint64_t traced_ns{};
+    // Gyro camera.
+    bool gyro_on{};
+    std::uint64_t gyro_ns{};
+    float up[3]{0.0f, 1.0f, 0.0f};  // gravity's direction, smoothed
 };
 
 State &state() {
@@ -292,6 +296,60 @@ std::uint32_t sample(SDL_Gamepad *pad, SDL_Window *window, bool recenter_button)
 }
 
 void recenter() { state().mapper.recenter(); }
+
+bool gyro_turn(SDL_Gamepad *pad, SDL_Window *window, float &yaw_degrees, float &pitch_degrees) {
+    State &s = state();
+    yaw_degrees = 0.0f;
+    pitch_degrees = 0.0f;
+    const settings::Settings &settings_now = settings::current();
+    if (pad != s.pad) gamepad_changed(pad);
+    if (!settings_now.gyro_camera) {
+        if (s.gyro_on && !s.on) enable_pad_sensors(s, false);
+        s.gyro_on = false;
+        return false;
+    }
+    if (!s.gyro_on) {
+        s.gyro_on = true;
+        s.gyro_ns = 0u;
+    }
+    enable_pad_sensors(s, true);
+    tilt::Reading reading;
+    if (!read_sensors(s, window, reading) || !reading.has_gyro) return false;
+    const std::uint64_t now = SDL_GetTicksNS();
+    const float seconds = s.gyro_ns == 0u ? 0.0f : static_cast<float>(now - s.gyro_ns) * 1e-9f;
+    s.gyro_ns = now;
+    // A long gap (a pause, the menu) is not a turn.
+    if (seconds <= 0.0f || seconds > 0.25f) return false;
+    if (reading.has_accel) {
+        const float length = std::sqrt(reading.accel[0] * reading.accel[0] + reading.accel[1] * reading.accel[1] +
+                                       reading.accel[2] * reading.accel[2]);
+        if (length > 1.0f) {
+            // Gravity changes slowly; the accelerometer also reads every shake.
+            const float k = std::min(1.0f, seconds / 0.2f);
+            for (int i = 0; i < 3; ++i) s.up[i] += (reading.accel[i] / length - s.up[i]) * k;
+        }
+    }
+    const float up_length = std::sqrt(s.up[0] * s.up[0] + s.up[1] * s.up[1] + s.up[2] * s.up[2]);
+    float up[3] = {0.0f, 1.0f, 0.0f};
+    if (up_length > 0.1f)
+        for (int i = 0; i < 3; ++i) up[i] = s.up[i] / up_length;
+    // Degrees a second about gravity and about the screen's X axis. Turning
+    // the device anticlockwise seen from above turns the view left; tipping
+    // its top towards the player turns the view up.
+    const float about_up = (reading.gyro[0] * up[0] + reading.gyro[1] * up[1] + reading.gyro[2] * up[2]) *
+                           kDegreesPerRadian;
+    const float about_x = reading.gyro[0] * kDegreesPerRadian;
+    // Below this the device is only held, not turned: a hand's tremor and the
+    // sensor's own drift would otherwise creep the camera.
+    constexpr float kStill = 1.5f;
+    const auto past_still = [&](float rate) {
+        return std::abs(rate) <= kStill ? 0.0f : rate - std::copysign(kStill, rate);
+    };
+    const float speed = settings_now.gyro_camera_speed;
+    yaw_degrees = -past_still(about_up) * seconds * speed * (settings_now.invert_gyro_x ? -1.0f : 1.0f);
+    pitch_degrees = -past_still(about_x) * seconds * speed * (settings_now.invert_gyro_y ? -1.0f : 1.0f);
+    return yaw_degrees != 0.0f || pitch_degrees != 0.0f;
+}
 
 void set_game_roll(bool valid, float degrees) {
     State &s = state();

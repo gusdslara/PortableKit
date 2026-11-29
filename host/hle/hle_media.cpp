@@ -278,6 +278,12 @@ void feed_mouse(gpu::VulkanRenderer &renderer) {
         const float degrees = s.touch_camera_speed * scale;
         camera::add_motion(camera::Source::Touch, drag.x * degrees, drag.y * degrees);
     }
+    // The gyroscope: degrees already, scaled like the stick while aiming.
+    const gpu::MouseMotion gyro = renderer.take_gyro_motion();
+    if (gyro.x != 0.0f || gyro.y != 0.0f) {
+        const float scale = camera::game_camera_degrees_per_second() / std::max(s.camera_speed, 1.0f);
+        camera::add_motion(camera::Source::Gyro, gyro.x * scale, gyro.y * scale);
+    }
     const gpu::MouseMotion motion = renderer.take_mouse_motion();
     if (motion.x == 0.0f && motion.y == 0.0f) return;
     // While a bow or a bowgun aims, Aim speed's share of Camera speed, as

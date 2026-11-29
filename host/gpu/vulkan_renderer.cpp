@@ -925,6 +925,8 @@ struct VulkanRenderer::Impl {
     bool touch_visible{};
     bool real_mouse_seen{};
     MouseMotion touch_motion{};
+    // Gyro camera degrees since the last take (input::motion::gyro_turn).
+    MouseMotion gyro_motion{};
     struct TouchLayoutKey {
         int width{};
         int height{};
@@ -5496,6 +5498,15 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
     // (LocoRoco's jump), and both pressed, by the shoulders, the jump button
     // or the keyboard's Jump, reach the game as both whatever the device's
     // roll: a jump always wins. R3 alone re-centres; L3 with it opens the menu.
+    // Gyro camera: the device's turn, in degrees, for the camera layer.
+    {
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        if (input::motion::gyro_turn(impl_->gamepad, impl_->window, yaw, pitch)) {
+            impl_->gyro_motion.x += yaw;
+            impl_->gyro_motion.y += pitch;
+        }
+    }
     if (const TiltControls *tilt = portablekit::game().tilt; tilt != nullptr) {
         if (typed.jump) pad.buttons |= tilt->left | tilt->right;
         SDL_Gamepad *const device = impl_->gamepad;
@@ -5546,6 +5557,10 @@ const input::touch::Controls &VulkanRenderer::touch_controls() const {
 
 MouseMotion VulkanRenderer::take_touch_motion() noexcept {
     return impl_ ? std::exchange(impl_->touch_motion, MouseMotion{}) : MouseMotion{};
+}
+
+MouseMotion VulkanRenderer::take_gyro_motion() noexcept {
+    return impl_ ? std::exchange(impl_->gyro_motion, MouseMotion{}) : MouseMotion{};
 }
 
 bool VulkanRenderer::take_touch_menu() noexcept { return impl_ && impl_->touch.take_menu(); }
@@ -5644,15 +5659,19 @@ VkExtent2D VulkanRenderer::Impl::wanted_target_extent() const {
     const double window_width = known ? content_rect.extent.width : static_cast<double>(target_extent.width);
     const double window_height = known ? content_rect.extent.height : static_cast<double>(target_extent.height);
     if (aspect != settings::Aspect::Fill) {
+        // The smallest multiple that covers the picture on the window.
+        const double x = window_width / kPspWidth;
+        const double y = window_height / kPspHeight;
+        const double cover = aspect == settings::Aspect::Original ? std::min(x, y) : std::max(x, y);
+        const auto covering = static_cast<std::uint32_t>(
+            std::clamp(std::ceil(cover - 0.01), 1.0, static_cast<double>(kMaxAutoLines / kPspHeight)));
         std::uint32_t scale = requested_scale;
-        if (scale == 0u) {
-            // The smallest multiple that covers the picture on the window.
-            const double x = window_width / kPspWidth;
-            const double y = window_height / kPspHeight;
-            const double cover = aspect == settings::Aspect::Original ? std::min(x, y) : std::max(x, y);
-            scale = static_cast<std::uint32_t>(std::clamp(std::ceil(cover - 0.01), 1.0,
-                                                          static_cast<double>(kMaxAutoLines / kPspHeight)));
-        }
+        if (scale == 0u) scale = covering;
+#if defined(__ANDROID__)
+        // A phone's or a watch's GPU and battery pay for every pixel: never
+        // draw finer than the screen shows (a watch's 432 pixels need 1x).
+        else scale = std::min(scale, covering);
+#endif
         return {kPspWidth * scale, kPspHeight * scale};
     }
     // Fill: the window's shape, 272 lines per step or the window's own lines.

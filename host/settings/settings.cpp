@@ -349,6 +349,14 @@ const std::vector<Field> &fields() {
              return parse_float(t, kMinTouchCameraSpeed, kMaxTouchCameraSpeed, s.touch_camera_speed);
          },
          [](const Settings &s) { return format_float(s.touch_camera_speed); }, nullptr},
+        BOOL_FIELD("input.gyro_camera", gyro_camera),
+        {"input.gyro_camera_speed", nullptr,
+         [](Settings &s, const std::string &t) {
+             return parse_float(t, kMinGyroCameraSpeed, kMaxGyroCameraSpeed, s.gyro_camera_speed);
+         },
+         [](const Settings &s) { return format_float(s.gyro_camera_speed); }, nullptr},
+        BOOL_FIELD("input.invert_gyro_x", invert_gyro_x),
+        BOOL_FIELD("input.invert_gyro_y", invert_gyro_y),
         BOOL_FIELD("input.invert_mouse_x", invert_mouse_x),
         BOOL_FIELD("input.invert_mouse_y", invert_mouse_y),
         {"input.tilt", "TILT",

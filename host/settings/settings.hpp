@@ -125,6 +125,17 @@ struct Settings {
     float touch_opacity{0.5f};         // 0.1-1
     float touch_size{1.0f};            // 0.6-1.6 of the default size
     float touch_camera_speed{180.0f};  // degrees the camera turns for a drag across the screen's height
+    // Gyro camera: turning the device (or a gamepad with a gyroscope) turns
+    // the camera (input/motion.hpp). On by default on Android, where the
+    // device in the hands is the controller.
+#if defined(__ANDROID__)
+    bool gyro_camera{true};
+#else
+    bool gyro_camera{};
+#endif
+    float gyro_camera_speed{1.0f};     // camera degrees per degree the device turns
+    bool invert_gyro_x{};
+    bool invert_gyro_y{};
     // Tilt controls, for a game that tilts (GameProfile::tilt): the roll of
     // a gamepad with motion sensors, or of the phone itself, presses the
     // game's tilt buttons (input/tilt.hpp). Off until the player turns it on.
@@ -169,6 +180,8 @@ inline constexpr float kMinTouchSize = 0.6f;
 inline constexpr float kMaxTouchSize = 1.6f;
 inline constexpr float kMinTouchCameraSpeed = 30.0f;
 inline constexpr float kMaxTouchCameraSpeed = 720.0f;
+inline constexpr float kMinGyroCameraSpeed = 0.25f;
+inline constexpr float kMaxGyroCameraSpeed = 4.0f;
 inline constexpr float kMaxMouseSensitivity = 0.99f;
 
 // The platforms whose defaults differ. A phone plays full screen with a

@@ -108,6 +108,8 @@ public:
     // A camera drag on the touch screen since the last take, as a fraction of
     // the screen's height.
     [[nodiscard]] MouseMotion take_touch_motion() noexcept;
+    // Degrees the device's gyroscope turned the camera since the last take (x yaw, y pitch).
+    [[nodiscard]] MouseMotion take_gyro_motion() noexcept;
     // The on-screen menu button was tapped since the last take.
     [[nodiscard]] bool take_touch_menu() noexcept;
     // The pointer is captured for the game: hidden, and its motion and
