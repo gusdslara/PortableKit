@@ -95,9 +95,12 @@ Layout make_layout(float width, float height, Insets insets, float size, bool dp
     c[static_cast<std::size_t>(Control::Circle)] = {{diamond.x + spread, diamond.y}, face};
     c[static_cast<std::size_t>(Control::Cross)] = {{diamond.x, diamond.y + spread}, face};
     c[static_cast<std::size_t>(Control::Square)] = {{diamond.x - spread, diamond.y}, face};
+    // L and R at the sides, a little down from the corners: a game's own
+    // HUD (a radar, a life bar) lives in the corners.
     const float shoulder = face * 0.95f;
-    c[static_cast<std::size_t>(Control::L)] = {{left + shoulder * 1.6f, top + shoulder * 1.4f}, shoulder};
-    c[static_cast<std::size_t>(Control::R)] = {{right - shoulder * 1.6f, top + shoulder * 1.4f}, shoulder};
+    const float shoulder_y = top + shoulder * 1.4f + unit * 0.2f;
+    c[static_cast<std::size_t>(Control::L)] = {{left + shoulder * 1.6f, shoulder_y}, shoulder};
+    c[static_cast<std::size_t>(Control::R)] = {{right - shoulder * 1.6f, shoulder_y}, shoulder};
     const float small = face * 0.6f;
     const float middle = (left + right) * 0.5f;
     c[static_cast<std::size_t>(Control::Select)] = {{middle - small * 3.0f, top + small * 1.6f}, small};
