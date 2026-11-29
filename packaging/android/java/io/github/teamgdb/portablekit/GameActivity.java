@@ -45,6 +45,13 @@ public class GameActivity extends SDLActivity {
     }
 
     /** Left, top, right, bottom of the display cutout in window pixels, or all 0. */
+    // Called from native code: whether the screen is round (a round watch),
+    // whose corners are outside what the player sees.
+    public static boolean screenRound() {
+        if (mSingleton == null) return false;
+        return mSingleton.getResources().getConfiguration().isScreenRound();
+    }
+
     public static int[] cutoutInsets() {
         int[] result = new int[4];
         if (mSingleton == null) return result;

@@ -12,6 +12,7 @@
 // entry point, its segments, its imports) is read from the ELF, not declared.
 
 #include "input/bindings.hpp"
+#include "input/touch_glyph.hpp"
 
 #include <array>
 #include <cstdint>
@@ -298,6 +299,14 @@ struct GameProfile {
     // Optional screen of the port's own, opened from one of those controls.
     // Draws it and returns true while it is open; `back` is the back button.
     bool (*game_settings_screen)(bool back) = nullptr;
+
+    // --- On-screen controls ------------------------------------------------
+    // What each touch control shows now (input/touch_glyph.hpp), by
+    // input::touch::Control: the action the button does in the game at this
+    // moment, so a punch can become a shot once a gun is out. Called once a
+    // frame while the controls are drawn; `glyphs` arrives filled with
+    // Glyph::Symbol. Null: every control shows its PSP symbol.
+    void (*touch_glyphs)(input::touch::Glyphs &glyphs) = nullptr;
 
     // --- The game's camera and view ----------------------------------------
     // Drives the game's own camera from what the player asks of it

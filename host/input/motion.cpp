@@ -54,6 +54,10 @@ struct State {
     bool gyro_on{};
     std::uint64_t gyro_ns{};
     float up[3]{0.0f, 1.0f, 0.0f};  // gravity's direction, smoothed
+    // Gyro camera smoothing (gyro_turn): yaw and pitch rates, filtered.
+    float gyro_rate[2]{};
+    float gyro_slope[2]{};
+    bool gyro_primed{};
 };
 
 State &state() {
@@ -311,6 +315,7 @@ bool gyro_turn(SDL_Gamepad *pad, SDL_Window *window, float &yaw_degrees, float &
     if (!s.gyro_on) {
         s.gyro_on = true;
         s.gyro_ns = 0u;
+        s.gyro_primed = false;
     }
     enable_pad_sensors(s, true);
     tilt::Reading reading;
@@ -339,15 +344,51 @@ bool gyro_turn(SDL_Gamepad *pad, SDL_Window *window, float &yaw_degrees, float &
     const float about_up = (reading.gyro[0] * up[0] + reading.gyro[1] * up[1] + reading.gyro[2] * up[2]) *
                            kDegreesPerRadian;
     const float about_x = reading.gyro[0] * kDegreesPerRadian;
-    // Below this the device is only held, not turned: a hand's tremor and the
-    // sensor's own drift would otherwise creep the camera.
-    constexpr float kStill = 1.5f;
-    const auto past_still = [&](float rate) {
-        return std::abs(rate) <= kStill ? 0.0f : rate - std::copysign(kStill, rate);
+    // The hand's tremor (8-12 Hz) and the sensor's noise come off with a One
+    // Euro filter: a low cutoff while the device moves slowly, for a steady
+    // aim, rising with how fast the turn changes, so a deliberate turn is not
+    // left behind. Then a still zone that eases in instead of cutting in (no
+    // kick when a slow turn crosses it), a response linear past it, and a cap:
+    // a flick turns the camera only as far as the device turned, never more.
+    const float rates[2] = {about_up, about_x};
+    if (!s.gyro_primed) {
+        for (int i = 0; i < 2; ++i) {
+            s.gyro_rate[i] = rates[i];
+            s.gyro_slope[i] = 0.0f;
+        }
+        s.gyro_primed = true;
+    }
+    const auto alpha = [&](float cutoff) {
+        const float tau = 1.0f / (2.0f * 3.14159265f * cutoff);
+        return 1.0f / (1.0f + tau / seconds);
     };
+    constexpr float kMinCutoff = 1.2f;   // Hz, holding still
+    constexpr float kBeta = 0.004f;      // Hz more per degree a second squared
+    constexpr float kSlopeCutoff = 1.0f; // Hz, for the rate of change itself
+    constexpr float kStill = 1.0f;       // degrees a second: below, nothing
+    constexpr float kEase = 4.0f;        // ... eased in up to this
+    constexpr float kMaxRate = 240.0f;   // degrees a second at most
+    float smooth[2];
+    for (int i = 0; i < 2; ++i) {
+        const float slope = (rates[i] - s.gyro_rate[i]) / seconds;
+        s.gyro_slope[i] += (slope - s.gyro_slope[i]) * alpha(kSlopeCutoff);
+        s.gyro_rate[i] += (rates[i] - s.gyro_rate[i]) * alpha(kMinCutoff + kBeta * std::abs(s.gyro_slope[i]));
+        const float magnitude = std::min(std::abs(s.gyro_rate[i]), kMaxRate);
+        float out = 0.0f;
+        if (magnitude >= kEase) out = magnitude - (kStill + kEase) * 0.5f;
+        else if (magnitude > kStill) out = (magnitude - kStill) * (magnitude - kStill) / (2.0f * (kEase - kStill));
+        smooth[i] = std::copysign(out, s.gyro_rate[i]);
+    }
+    // <prefix>_GYRO_RAW=1: the old response (a hard still zone, no filter), to compare.
+    static const bool raw = portablekit::env("GYRO_RAW") != nullptr;
+    if (raw) {
+        constexpr float kOldStill = 1.5f;
+        for (int i = 0; i < 2; ++i)
+            smooth[i] = std::abs(rates[i]) <= kOldStill ? 0.0f : rates[i] - std::copysign(kOldStill, rates[i]);
+    }
     const float speed = settings_now.gyro_camera_speed;
-    yaw_degrees = -past_still(about_up) * seconds * speed * (settings_now.invert_gyro_x ? -1.0f : 1.0f);
-    pitch_degrees = -past_still(about_x) * seconds * speed * (settings_now.invert_gyro_y ? -1.0f : 1.0f);
+    yaw_degrees = -smooth[0] * seconds * speed * (settings_now.invert_gyro_x ? -1.0f : 1.0f);
+    pitch_degrees = -smooth[1] * seconds * speed * (settings_now.invert_gyro_y ? -1.0f : 1.0f);
     return yaw_degrees != 0.0f || pitch_degrees != 0.0f;
 }
 

@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <optional>
 
+#include "input/touch_glyph.hpp"
+
 // On-screen controls for a touch screen (#17, #103), drawn by the host over
 // the game, never into its picture. This part is the pure logic: where the
 // controls go on a screen of a given shape, which finger holds what, and the
@@ -12,18 +14,25 @@
 // window pixels and draws it; nothing here needs SDL or ImGui.
 //
 // The left of the screen is the movement stick, a floating one: it appears
-// where the thumb lands and follows the thumb when it is dragged beyond its
-// reach. A fixed D-pad sits at the left edge, half way down, for the game's
-// menus: above where a thumb rests to walk, below L. The right holds the four face buttons on an arc about
-// the bottom-right corner (a ring along the bezel on a watch), L and R
-// sit at the top corners, Start, Select and the menu button small at the top
-// centre. A drag anywhere else on the right half turns the camera, as the
+// where the thumb lands and stays there while the thumb is down, so the thumb
+// always knows where centre is; lifting and landing again puts it under the
+// thumb anew. A drag anywhere else on the right half turns the camera, as the
 // mouse does. Every finger is independent, so moving, turning and pressing
 // work together.
+//
+// On a phone held sideways the four face buttons sit in the PSP's diamond at
+// the bottom right, L and R at the top corners, Select, the menu button and
+// Start small at the top centre, and an optional D-pad at the left edge for
+// the game's menus. On a watch (a round or square face) the controls follow
+// the bezel as the Wear OS ports lay them out: Select and Start at the top, L
+// and R at the upper corners, Square, Circle and Cross down the right edge,
+// Triangle at the bottom; the menu has no button there and opens with a swipe
+// up from the bottom rim instead.
 namespace portablekit::input::touch {
 
 enum class Control : std::uint8_t { Triangle, Circle, Cross, Square, L, R, Start, Select, Menu, Count };
 inline constexpr std::size_t kControls = static_cast<std::size_t>(Control::Count);
+static_assert(kControls == kGlyphControls, "one glyph per control");
 
 // The PSP button (SceCtrlButtons) a control presses; 0 for the menu button.
 [[nodiscard]] std::uint16_t psp_button(Control control);
@@ -52,6 +61,15 @@ struct Layout {
     Circle dpad{};
     float stick_radius{};    // the stick's reach from where the thumb landed
     float stick_split{};     // x: fingers landing left of it are for the stick
+    // A watch face: the controls follow its bezel and the menu button gives
+    // way to a swipe up from the bottom rim, which starts below `swipe_from`
+    // (y) within `swipe_half_width` of the centre and opens the menu once it
+    // has come up `swipe_pull`.
+    bool round{};
+    bool menu_shown{true};
+    float swipe_from{};
+    float swipe_half_width{};
+    float swipe_pull{};
     float width{};
     float height{};
 };
@@ -71,7 +89,7 @@ struct Layout {
 
 struct Stick {
     bool active{};
-    Point origin;   // where the stick is centred now
+    Point origin;   // where the thumb landed: the stick's centre until it lifts
     Point thumb;    // where the thumb is
 };
 
@@ -101,7 +119,7 @@ public:
     [[nodiscard]] bool any_finger() const;
 
 private:
-    enum class Role : std::uint8_t { None, Stick, Control, Camera, DPad };
+    enum class Role : std::uint8_t { None, Stick, Control, Camera, DPad, Swipe };
     struct Finger {
         std::uint64_t id{};
         bool used{};
@@ -109,6 +127,7 @@ private:
         Control control{};
         bool over{};    // the finger is still over its control
         Point last;
+        Point start;
     };
     static constexpr std::size_t kFingers = 10u;
     [[nodiscard]] std::optional<Control> control_at(Point at, bool face_only) const;

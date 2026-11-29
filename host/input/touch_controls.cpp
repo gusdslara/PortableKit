@@ -30,41 +30,42 @@ namespace {
 
 // A watch (Wear OS): a round or square screen a few centimetres across. The
 // corners a phone layout uses are outside a round face, so every control sits
-// on a ring inside the inscribed circle: the diamond on the right, the D-pad
-// on the left, L and R above them, Select, the menu and Start along the bottom.
+// inside the inscribed circle, where the MGS1 Wear OS port puts its own:
+// Select and Start at the top, L and R at the upper corners, Square, Circle
+// and Cross down the right edge for the right thumb, Triangle at the bottom.
+// The menu opens with a swipe up from the bottom rim, below Triangle.
 Layout make_round_layout(float width, float height, float size, bool dpad) {
     Layout layout;
     layout.width = width;
     layout.height = height;
+    layout.round = true;
+    layout.menu_shown = false;
     const Point centre{width * 0.5f, height * 0.5f};
     const float radius = std::min(width, height) * 0.5f;
-    const float scale = std::clamp(size, 0.5f, 2.0f);
-    const float face = radius * 0.105f * scale;
-    const float spread = face * 1.45f;
-    constexpr float kPi = 3.14159265f;
-    auto polar = [&](float degrees, float distance) {
-        const float angle = degrees * kPi / 180.0f;
-        return Point{centre.x + std::cos(angle) * distance, centre.y - std::sin(angle) * distance};
-    };
-    const Point diamond = polar(0.0f, radius - spread - face * 1.25f);
+    const float scale = std::clamp(size, 0.6f, 1.4f);
+    const float face = radius * 0.135f * scale;
+    const auto at = [&](float x, float y) { return Point{centre.x + x * radius, centre.y + y * radius}; };
     auto &c = layout.controls;
-    c[static_cast<std::size_t>(Control::Triangle)] = {{diamond.x, diamond.y - spread}, face};
-    c[static_cast<std::size_t>(Control::Circle)] = {{diamond.x + spread, diamond.y}, face};
-    c[static_cast<std::size_t>(Control::Cross)] = {{diamond.x, diamond.y + spread}, face};
-    c[static_cast<std::size_t>(Control::Square)] = {{diamond.x - spread, diamond.y}, face};
-    const float shoulder = face * 0.95f;
-    c[static_cast<std::size_t>(Control::L)] = {polar(128.0f, radius - shoulder * 1.35f), shoulder};
-    c[static_cast<std::size_t>(Control::R)] = {polar(52.0f, radius - shoulder * 1.35f), shoulder};
-    const float small = face * 0.7f;
-    const float ring = radius - small * 1.6f;
-    c[static_cast<std::size_t>(Control::Select)] = {polar(246.0f, ring), small};
-    c[static_cast<std::size_t>(Control::Menu)] = {polar(270.0f, ring), small};
-    c[static_cast<std::size_t>(Control::Start)] = {polar(294.0f, ring), small};
-    const float reach = face * 1.9f;
+    c[static_cast<std::size_t>(Control::Square)] = {at(0.78f, -0.21f), face};
+    c[static_cast<std::size_t>(Control::Circle)] = {at(0.80f, 0.17f), face};
+    c[static_cast<std::size_t>(Control::Cross)] = {at(0.57f, 0.55f), face};
+    c[static_cast<std::size_t>(Control::Triangle)] = {at(0.0f, 0.70f), face};
+    const float shoulder = face * 0.9f;
+    c[static_cast<std::size_t>(Control::L)] = {at(-0.58f, -0.58f), shoulder};
+    c[static_cast<std::size_t>(Control::R)] = {at(0.58f, -0.58f), shoulder};
+    const float small = face * 0.72f;
+    c[static_cast<std::size_t>(Control::Select)] = {at(-0.20f, -0.80f), small};
+    c[static_cast<std::size_t>(Control::Start)] = {at(0.20f, -0.80f), small};
+    // No button: the swipe opens the menu. Parked off screen so nothing hits it.
+    c[static_cast<std::size_t>(Control::Menu)] = {{-1e6f, -1e6f}, 0.0f};
+    const float reach = radius * 0.2f * scale;
     layout.dpad_shown = dpad;
-    layout.dpad = {polar(180.0f, radius - reach - face * 0.6f), reach};
-    layout.stick_radius = radius * 0.24f * scale;
-    layout.stick_split = centre.x;
+    layout.dpad = {at(-0.66f, 0.0f), reach};
+    layout.stick_radius = radius * 0.30f;
+    layout.stick_split = centre.x + radius * 0.05f;
+    layout.swipe_from = centre.y + radius * 0.87f;
+    layout.swipe_half_width = radius * 0.45f;
+    layout.swipe_pull = radius * 0.25f;
     return layout;
 }
 
@@ -81,38 +82,29 @@ Layout make_layout(float width, float height, Insets insets, float size, bool dp
     const float top = insets.top;
     const float right = width - insets.right;
     const float bottom = height - insets.bottom;
-    // A face button about 8 mm across on a phone held sideways: the short side
+    // A face button about 9 mm across on a phone held sideways: the short side
     // is what the thumbs span, whatever the screen's shape.
     const float unit = std::min(height, width * 9.0f / 16.0f) * std::clamp(size, 0.5f, 2.0f);
-    const float face = unit * 0.068f;
-    // The face buttons on an arc about the bottom-right corner, where the
-    // right thumb pivots, as the Wear OS ports lay them along the bezel:
-    // Triangle at the top of the arc, then Circle on the edge, Square inside
-    // it and Cross nearest the bottom. Each is a thumb's sweep from the next,
-    // and the thumb rests in the corner without pressing any of them.
-    constexpr float kPi = 3.14159265f;
-    const Point pivot{right - face * 1.1f, bottom - face * 1.1f};
-    const float arc = unit * 0.37f;
-    const auto on_arc = [&](float degrees) {
-        const float angle = degrees * kPi / 180.0f;
-        return Point{pivot.x + std::cos(angle) * arc, pivot.y - std::sin(angle) * arc};
-    };
+    const float face = unit * 0.075f;
+    // The PSP's diamond under the right thumb, in from the corner far enough
+    // that the thumb reaches Triangle without stretching.
+    const float spread = face * 1.55f;
+    const Point diamond{right - spread - face * 1.3f, bottom - spread - face * 1.3f};
     auto &c = layout.controls;
-    c[static_cast<std::size_t>(Control::Triangle)] = {on_arc(92.0f), face};
-    c[static_cast<std::size_t>(Control::Circle)] = {on_arc(116.0f), face};
-    c[static_cast<std::size_t>(Control::Square)] = {on_arc(140.0f), face};
-    c[static_cast<std::size_t>(Control::Cross)] = {on_arc(164.0f), face};
-    const float shoulder = face * 1.05f;
+    c[static_cast<std::size_t>(Control::Triangle)] = {{diamond.x, diamond.y - spread}, face};
+    c[static_cast<std::size_t>(Control::Circle)] = {{diamond.x + spread, diamond.y}, face};
+    c[static_cast<std::size_t>(Control::Cross)] = {{diamond.x, diamond.y + spread}, face};
+    c[static_cast<std::size_t>(Control::Square)] = {{diamond.x - spread, diamond.y}, face};
+    const float shoulder = face * 0.95f;
     c[static_cast<std::size_t>(Control::L)] = {{left + shoulder * 1.6f, top + shoulder * 1.4f}, shoulder};
-    // R stands in from the corner, clear of Triangle at the top of the arc.
-    c[static_cast<std::size_t>(Control::R)] = {{right - shoulder * 3.0f, top + shoulder * 1.4f}, shoulder};
-    const float small = face * 0.55f;
+    c[static_cast<std::size_t>(Control::R)] = {{right - shoulder * 1.6f, top + shoulder * 1.4f}, shoulder};
+    const float small = face * 0.6f;
     const float middle = (left + right) * 0.5f;
     c[static_cast<std::size_t>(Control::Select)] = {{middle - small * 3.0f, top + small * 1.6f}, small};
     c[static_cast<std::size_t>(Control::Menu)] = {{middle, top + small * 1.6f}, small};
     c[static_cast<std::size_t>(Control::Start)] = {{middle + small * 3.0f, top + small * 1.6f}, small};
     // The D-pad: at the left edge, half way down, clear of L above it.
-    const float reach = face * 2.3f;
+    const float reach = face * 2.1f;
     layout.dpad_shown = dpad;
     layout.dpad = {{left + reach + face * 0.5f,
                     std::max(top + (bottom - top) * 0.47f, c[static_cast<std::size_t>(Control::L)].centre.y +
@@ -176,8 +168,12 @@ void Controls::finger_down(std::uint64_t id, Point at) {
             break;
         }
     if (slot == nullptr) return;
-    *slot = Finger{id, true, Role::None, Control::Count, false, at};
-    if (const std::optional<Control> control = control_at(at, false)) {
+    *slot = Finger{id, true, Role::None, Control::Count, false, at, at};
+    if (layout_.swipe_from > 0.0f && at.y >= layout_.swipe_from &&
+        std::abs(at.x - layout_.width * 0.5f) <= layout_.swipe_half_width) {
+        // The bottom rim of a watch: a swipe up from here opens the menu.
+        slot->role = Role::Swipe;
+    } else if (const std::optional<Control> control = control_at(at, false)) {
         slot->role = Role::Control;
         slot->control = *control;
         slot->over = true;
@@ -196,20 +192,18 @@ void Controls::finger_move(std::uint64_t id, Point at) {
     Finger *finger = find(id);
     if (finger == nullptr) return;
     switch (finger->role) {
-    case Role::Stick: {
+    case Role::Stick:
+        // The stick stays where the thumb landed; pushed past its reach it
+        // reads as fully pushed (stick_deflection) and does not move.
         stick_.thumb = at;
-        // Beyond its reach the stick follows the thumb, so a long drag keeps
-        // pushing the way the thumb went instead of losing the centre.
-        const float dx = at.x - stick_.origin.x;
-        const float dy = at.y - stick_.origin.y;
-        const float length = std::hypot(dx, dy);
-        if (length > layout_.stick_radius && length > 0.0f) {
-            const float excess = (length - layout_.stick_radius) / length;
-            stick_.origin.x += dx * excess;
-            stick_.origin.y += dy * excess;
+        break;
+    case Role::Swipe:
+        if (finger->start.y - at.y >= layout_.swipe_pull &&
+            std::abs(at.x - finger->start.x) < finger->start.y - at.y) {
+            menu_tapped_ = true;
+            finger->role = Role::None;
         }
         break;
-    }
     case Role::Control: {
         // A thumb may slide from one face button to the next.
         const bool face = static_cast<std::size_t>(finger->control) <= static_cast<std::size_t>(Control::Square);

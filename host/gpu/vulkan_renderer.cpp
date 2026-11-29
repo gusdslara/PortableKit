@@ -692,8 +692,20 @@ struct VulkanRenderer::Impl {
     // the whole window, except on Android, where a display cutout or a
     // system bar can take an edge (SDL's safe area).
     VkRect2D content_rect{};
+    // A watch's zoomed picture (watch_zoom): its whole size, larger than the
+    // content when zoomed, and the part of the game frame the content shows,
+    // as fractions of the frame (0 to 1: all of it).
+    double picture_width{};
+    double picture_height{};
+    double crop_x0{0.0};
+    double crop_y0{0.0};
+    double crop_x1{1.0};
+    double crop_y1{1.0};
     void update_content_rect() {
         content_rect = {{0, 0}, swapchain_extent};
+        picture_width = picture_height = 0.0;
+        crop_x0 = crop_y0 = 0.0;
+        crop_x1 = crop_y1 = 1.0;
 #if defined(PORTABLEKIT_ANDROID_APP)
         // Only the display cutout: SDL's safe area also counts the gesture
         // areas of the hidden system bars, which would shrink the picture for
@@ -715,19 +727,42 @@ struct VulkanRenderer::Impl {
         if (right - left < 16 || bottom - top < 16) return;
         content_rect = {{left, top},
                         {static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)}};
-        // A watch (Wear OS): a square or round face. Its corners may not be
-        // visible, so the picture and the menus take the largest 16:9
-        // rectangle inside the circle the screen's short side spans.
+        // A watch (Wear OS): a square or round face. On a round one the
+        // corners are not visible, so the whole picture takes the largest
+        // 16:9 rectangle inside the circle; on a square one, the screen's
+        // width. Watch zoom brings it closer: what falls off the screen is
+        // cut from the picture (crop_*), never drawn outside the window.
         const auto full_w = static_cast<double>(swapchain_extent.width);
         const auto full_h = static_cast<double>(swapchain_extent.height);
         if (std::max(full_w, full_h) / std::min(full_w, full_h) < 1.2) {
             const double diameter = std::min(full_w, full_h);
-            const double angle = std::atan2(9.0, 16.0);
-            const auto inner_w = static_cast<std::int32_t>(std::lround(diameter * std::cos(angle)));
-            const auto inner_h = static_cast<std::int32_t>(std::lround(diameter * std::sin(angle)));
-            content_rect = {{static_cast<std::int32_t>(std::lround((full_w - inner_w) / 2.0)),
-                             static_cast<std::int32_t>(std::lround((full_h - inner_h) / 2.0))},
-                            {static_cast<std::uint32_t>(inner_w), static_cast<std::uint32_t>(inner_h)}};
+            const bool round = android::screen_round();
+            double pic_w = full_w;
+            double pic_h = full_w * 9.0 / 16.0;
+            if (round) {
+                const double angle = std::atan2(9.0, 16.0);
+                pic_w = diameter * std::cos(angle);
+                pic_h = diameter * std::sin(angle);
+            }
+            const std::uint32_t zoom = settings::current().watch_zoom;
+            const double factor = zoom == 0u ? 1.0 : zoom == 1u ? (1.0 + diameter / pic_h) * 0.5 : diameter / pic_h;
+            pic_w *= factor;
+            pic_h *= factor;
+            const double x0 = (full_w - pic_w) / 2.0;
+            const double y0 = (full_h - pic_h) / 2.0;
+            const double vx0 = std::max(x0, 0.0);
+            const double vy0 = std::max(y0, 0.0);
+            const double vx1 = std::min(x0 + pic_w, full_w);
+            const double vy1 = std::min(y0 + pic_h, full_h);
+            picture_width = pic_w;
+            picture_height = pic_h;
+            crop_x0 = (vx0 - x0) / pic_w;
+            crop_y0 = (vy0 - y0) / pic_h;
+            crop_x1 = (vx1 - x0) / pic_w;
+            crop_y1 = (vy1 - y0) / pic_h;
+            content_rect = {{static_cast<std::int32_t>(std::lround(vx0)), static_cast<std::int32_t>(std::lround(vy0))},
+                            {static_cast<std::uint32_t>(std::lround(vx1 - vx0)),
+                             static_cast<std::uint32_t>(std::lround(vy1 - vy0))}};
         }
 #endif
     }
@@ -832,6 +867,7 @@ struct VulkanRenderer::Impl {
     settings::Aspect aspect{settings::Aspect::Original};
     std::uint32_t requested_scale{2u};  // multiples of 480x272; 0: the window's size
     float render_fraction{1.0f};        // of that, drawn (settings render_percent)
+    std::uint32_t max_lines{0u};        // and at most this many lines (settings max_lines; 0: any)
     // A target size the window asks for, applied once it has held for
     // kSettleFrames frames; a changed setting applies at the next chance.
     VkExtent2D pending_extent{};
@@ -2187,6 +2223,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     const settings::Settings &player = settings::current();
     impl.requested_scale = std::min(player.internal_scale, settings::kMaxInternalScale);
     impl.render_fraction = static_cast<float>(std::clamp(player.render_percent, settings::kMinRenderPercent, 100u)) / 100.0f;
+    impl.max_lines = player.max_lines;
     // Until the window's size is known, which Auto and Fill need.
     const std::uint32_t scale = impl.requested_scale != 0u ? impl.requested_scale : 2u;
     impl.target_extent = {kPspWidth * scale, kPspHeight * scale};
@@ -3623,6 +3660,16 @@ void VulkanRenderer::Impl::record_game_blit(VkCommandBuffer commands, VkImage so
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
     blit.srcOffsets[1] = {static_cast<std::int32_t>(target_extent.width),
                           static_cast<std::int32_t>(target_extent.height), 1};
+    if (crop_x0 > 0.0 || crop_y0 > 0.0 || crop_x1 < 1.0 || crop_y1 < 1.0) {
+        // A zoomed watch picture: only the part on the screen.
+        const double tw = target_extent.width;
+        const double th = target_extent.height;
+        blit.srcOffsets[0] = {static_cast<std::int32_t>(std::lround(tw * crop_x0)),
+                              static_cast<std::int32_t>(std::lround(th * crop_y0)), 0};
+        blit.srcOffsets[1] = {std::max(blit.srcOffsets[0].x + 1, static_cast<std::int32_t>(std::lround(tw * crop_x1))),
+                              std::max(blit.srcOffsets[0].y + 1, static_cast<std::int32_t>(std::lround(th * crop_y1))),
+                              1};
+    }
     blit.dstSubresource = blit.srcSubresource;
     blit.dstOffsets[0] = low;
     blit.dstOffsets[1] = high;
@@ -4863,6 +4910,16 @@ void VulkanRenderer::Impl::record_writeback(std::uint32_t address) {
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
     blit.srcOffsets[1] = {static_cast<std::int32_t>(target_extent.width),
                           static_cast<std::int32_t>(target_extent.height), 1};
+    if (crop_x0 > 0.0 || crop_y0 > 0.0 || crop_x1 < 1.0 || crop_y1 < 1.0) {
+        // A zoomed watch picture: only the part on the screen.
+        const double tw = target_extent.width;
+        const double th = target_extent.height;
+        blit.srcOffsets[0] = {static_cast<std::int32_t>(std::lround(tw * crop_x0)),
+                              static_cast<std::int32_t>(std::lround(th * crop_y0)), 0};
+        blit.srcOffsets[1] = {std::max(blit.srcOffsets[0].x + 1, static_cast<std::int32_t>(std::lround(tw * crop_x1))),
+                              std::max(blit.srcOffsets[0].y + 1, static_cast<std::int32_t>(std::lround(th * crop_y1))),
+                              1};
+    }
     blit.dstSubresource = blit.srcSubresource;
     blit.dstOffsets[1] = {static_cast<std::int32_t>(kPspWidth), static_cast<std::int32_t>(kPspHeight), 1};
     vkCmdBlitImage(command_buffer, target.color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, writeback_image,
@@ -5658,8 +5715,13 @@ SDL_Gamepad *VulkanRenderer::gamepad() const noexcept { return impl_ ? impl_->ga
 
 VkExtent2D VulkanRenderer::Impl::wanted_target_extent() const {
     const bool known = content_rect.extent.width != 0u && content_rect.extent.height != 0u;
-    const double window_width = known ? content_rect.extent.width : static_cast<double>(target_extent.width);
-    const double window_height = known ? content_rect.extent.height : static_cast<double>(target_extent.height);
+    double window_width = known ? content_rect.extent.width : static_cast<double>(target_extent.width);
+    double window_height = known ? content_rect.extent.height : static_cast<double>(target_extent.height);
+    // A zoomed watch picture is drawn whole and cut when shown.
+    if (picture_width > 0.0 && picture_height > 0.0) {
+        window_width = picture_width;
+        window_height = picture_height;
+    }
     if (aspect != settings::Aspect::Fill) {
         // The smallest multiple that covers the picture on the window.
         const double x = window_width / kPspWidth;
@@ -5674,7 +5736,8 @@ VkExtent2D VulkanRenderer::Impl::wanted_target_extent() const {
         // draw finer than the screen shows (a watch's 432 pixels need 1x).
         else scale = std::min(scale, covering);
 #endif
-        const double drawn = static_cast<double>(scale) * render_fraction;
+        double drawn = static_cast<double>(scale) * render_fraction;
+        if (max_lines != 0u) drawn = std::min(drawn, static_cast<double>(max_lines) / kPspHeight);
         return {static_cast<std::uint32_t>(std::max(1.0, std::round(kPspWidth * drawn))),
                 static_cast<std::uint32_t>(std::max(1.0, std::round(kPspHeight * drawn)))};
     }
@@ -5689,6 +5752,7 @@ VkExtent2D VulkanRenderer::Impl::wanted_target_extent() const {
     if (requested_scale != 0u) lines = std::min(lines, std::max(window_height, 1.0));
 #endif
     lines = std::max(lines * render_fraction, 64.0);
+    if (max_lines != 0u) lines = std::max(std::min(lines, static_cast<double>(max_lines)), 64.0);
     lines = std::min(lines, kMaxTargetWidth / shape);
     const auto height = static_cast<std::uint32_t>(std::max(1.0, std::round(lines)));
     const auto width = static_cast<std::uint32_t>(
@@ -5800,6 +5864,13 @@ void VulkanRenderer::set_render_percent(std::uint32_t percent) {
     if (!impl_) return;
     impl_->render_fraction =
         static_cast<float>(std::clamp(percent, settings::kMinRenderPercent, 100u)) / 100.0f;
+    impl_->resize_now = true;
+    impl_->follow_window();
+}
+
+void VulkanRenderer::refresh_watch_picture() {
+    if (!impl_) return;
+    impl_->update_content_rect();
     impl_->resize_now = true;
     impl_->follow_window();
 }

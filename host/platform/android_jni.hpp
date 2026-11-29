@@ -20,6 +20,8 @@ struct Insets {
 };
 // The display cutout, in window pixels; zero where there is none.
 [[nodiscard]] Insets cutout_insets();
+// Whether the screen is round (Configuration.isScreenRound): a round watch.
+[[nodiscard]] bool screen_round();
 
 // Ends this process and starts the app again; returns only if it cannot.
 void relaunch();

@@ -197,6 +197,8 @@ public:
     void set_internal_scale(std::uint32_t scale);
     // The share of the internal resolution drawn (settings::Settings::render_percent).
     void set_render_percent(std::uint32_t percent);
+    // A watch's picture zoom changed (settings::Settings::watch_zoom).
+    void refresh_watch_picture();
     void set_window_scale(std::uint32_t scale);
     void set_fullscreen(bool fullscreen);
     void set_present_mode(settings::PresentMode mode);

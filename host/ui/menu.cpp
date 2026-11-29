@@ -96,7 +96,7 @@ float gain(const settings::Settings &s) { return s.mute ? 0.0f : static_cast<flo
 
 class Menu {
 public:
-    explicit Menu(bool paused) : paused_(paused) {}
+    explicit Menu(bool paused) : paused_(paused), quick_(watch_face()) {}
     // One frame; false once the menu closes.
     bool frame();
     [[nodiscard]] bool quit() const noexcept { return quit_; }
@@ -112,6 +112,11 @@ private:
     void network();
     void system();
     bool confirm_dialog();
+    // A watch's menu, opened by the swipe up from the bottom rim: a few
+    // large rows inside the circle, as the other Wear OS ports have, with
+    // the full settings one row away.
+    bool quick_frame();
+    static bool watch_face() { return Layer::get().renderer().touch_controls().layout().round; }
 
     gpu::VulkanRenderer &renderer() { return Layer::get().renderer(); }
 
@@ -126,10 +131,74 @@ private:
     Confirm confirm_{Confirm::None};
     bool confirm_opened_{};  // the confirmation was on screen last frame
     std::optional<input::Action> binding_;  // waiting for a key for this control
+    bool quick_{};  // the watch's short menu, not the settings panel
+    bool quick_down_seen_{};  // a finger went down in it (the opening swipe's lift is not a tap)
 };
+
+bool Menu::quick_frame() {
+    Layer &layer = Layer::get();
+    if (layer.take_menu_toggle() || layer.take_back()) return false;
+    settings::Settings &s = settings::current();
+    const ImGuiIO &io = ImGui::GetIO();
+    const ImVec2 size = io.DisplaySize;
+    const ImVec2 centre{size.x * 0.5f, size.y * 0.5f};
+    const float radius = std::min(size.x, size.y) * 0.5f;
+    ImDrawList *list = ImGui::GetBackgroundDrawList();
+    list->AddRectFilled({0.0f, 0.0f}, size, IM_COL32(0, 0, 0, 215));
+    static const char *const kZoom[] = {"Whole", "Closer", "Fill"};
+    const std::string rows[] = {
+        std::string("Picture: ") + kZoom[std::min<std::uint32_t>(s.watch_zoom, 2u)],
+        std::string("Gyro camera: ") + (s.gyro_camera ? "on" : "off"),
+        "Settings",
+        "Resume",
+    };
+    constexpr int kRows = 4;
+    const float row_height = radius * 0.30f;
+    const float gap = radius * 0.06f;
+    const float top = centre.y - (kRows * row_height + (kRows - 1) * gap) * 0.5f;
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) quick_down_seen_ = true;
+    const bool tapped = quick_down_seen_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    const ImVec2 at = io.MousePos;
+    ImFont *font = ImGui::GetFont();
+    const float text_size = radius * 0.12f;
+    int hit = -1;
+    for (int i = 0; i < kRows; ++i) {
+        const float y0 = top + i * (row_height + gap);
+        const float y1 = y0 + row_height;
+        // As wide as the circle allows at the row's farther edge.
+        const float dy = std::max(std::abs(y0 - centre.y), std::abs(y1 - centre.y));
+        const float half = std::sqrt(std::max(0.0f, radius * radius - dy * dy)) * 0.88f;
+        const ImVec2 low{centre.x - half, y0};
+        const ImVec2 high{centre.x + half, y1};
+        const bool last = i == kRows - 1;
+        list->AddRect(low, high, last ? IM_COL32(150, 196, 120, 200) : IM_COL32(255, 255, 255, 70), row_height * 0.5f,
+                      0, std::max(1.0f, radius * 0.012f));
+        const ImVec2 extent = font->CalcTextSizeA(text_size, 1e9f, 0.0f, rows[i].c_str());
+        list->AddText(font, text_size, {centre.x - extent.x * 0.5f, (y0 + y1 - extent.y) * 0.5f},
+                      last ? IM_COL32(190, 230, 160, 255) : IM_COL32(255, 255, 255, 235), rows[i].c_str());
+        if (tapped && at.x >= low.x && at.x <= high.x && at.y >= y0 && at.y <= y1) hit = i;
+    }
+    if (tapped) quick_down_seen_ = false;
+    switch (hit) {
+    case 0:
+        s.watch_zoom = (s.watch_zoom + 1u) % 3u;
+        renderer().refresh_watch_picture();
+        settings::save();
+        break;
+    case 1:
+        s.gyro_camera = !s.gyro_camera;
+        settings::save();
+        break;
+    case 2: quick_ = false; first_frame_ = true; break;
+    case 3: return false;
+    default: break;
+    }
+    return true;
+}
 
 bool Menu::frame() {
     Layer &layer = Layer::get();
+    if (quick_) return quick_frame();
     // A text field's keyboard takes the whole screen until it closes.
     if (text_input_open()) {
         text_input_frame();
@@ -234,6 +303,19 @@ void Menu::video() {
                                    "screen hides it best."))) {
             s.render_percent = static_cast<std::uint32_t>(percent);
             renderer().set_render_percent(s.render_percent);
+            settings::save();
+        }
+    }
+    if (watch_face()) {
+        static const char *const kZoom[] = {"Whole", "Closer", "Fill"};
+        const int delta = choice_row("Watch picture", kZoom[std::min<std::uint32_t>(s.watch_zoom, 2u)],
+                                     options_for("video.watch_zoom",
+                                                 "Whole shows all of the picture inside the face, the HUD "
+                                                 "included. Closer and Fill make it larger and let the bezel cut "
+                                                 "its edges."));
+        if (delta != 0) {
+            s.watch_zoom = static_cast<std::uint32_t>(cycle(static_cast<int>(s.watch_zoom), delta, 3));
+            renderer().refresh_watch_picture();
             settings::save();
         }
     }

@@ -69,6 +69,16 @@ Insets cutout_insets() {
     return {values[0], values[1], values[2], values[3]};
 }
 
+bool screen_round() {
+    Call call;
+    if (!call.ok()) return false;
+    jmethodID id = call.method("screenRound", "()Z");
+    if (id == nullptr) return false;
+    const jboolean round = call.env->CallStaticBooleanMethod(call.type, id);
+    if (call.failed()) return false;
+    return round == JNI_TRUE;
+}
+
 void relaunch() {
     Call call;
     if (!call.ok()) return;

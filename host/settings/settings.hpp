@@ -49,6 +49,13 @@ struct Settings {
     // The share of the resolution above actually drawn, then scaled up to the
     // screen: below 100 trades sharpness for a GPU's time (a watch's).
     std::uint32_t render_percent{100u};
+    // At most this many lines drawn after render_percent (0: no limit). A
+    // watch draws a fixed small picture whatever its window, then scales it.
+    std::uint32_t max_lines{0u};
+    // A watch's picture (Wear OS): 0 the whole 16:9 picture inside the face,
+    // HUD included; 1 closer, its edges cut by the bezel; 2 as tall as the
+    // face, its sides cut. Only a square or round screen uses it.
+    std::uint32_t watch_zoom{0u};
     bool fullscreen{};
     PresentMode present_mode{PresentMode::Fifo};
     Aspect aspect{Aspect::Original};
