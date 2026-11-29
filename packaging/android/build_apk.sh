@@ -68,11 +68,18 @@ manifest="${MANIFEST:-$here/AndroidManifest.xml}"
 mkdir -p "$work/classes" "$work/dex" "$work/lib/$abi"
 
 echo "compiling SDL's Java activity and the app's own"
-javac -nowarn --release 11 -classpath "$android_jar" -d "$work/classes" \
-    $(find "$sdl_dir/android-project/app/src/main/java" "$here/java" -name '*.java') 2> "$work/javac.log"
+# EXTRA_JAVA: more source folders of the game's own (space separated);
+# EXTRA_JARS: libraries they use, compiled against and packed (colon separated).
+extra_java=()
+for dir in ${EXTRA_JAVA:-}; do extra_java+=("$dir"); done
+extra_jars=()
+IFS=: read -r -a extra_jars <<< "${EXTRA_JARS:-}"
+classpath="$android_jar${EXTRA_JARS:+:$EXTRA_JARS}"
+javac -nowarn --release 11 -classpath "$classpath" -d "$work/classes" \
+    $(find "$sdl_dir/android-project/app/src/main/java" "$here/java" "${extra_java[@]}" -name '*.java') 2> "$work/javac.log"
 min_sdk=29
 "$build_tools/d8" --release --min-api "$min_sdk" --lib "$android_jar" --output "$work/dex" \
-    $(find "$work/classes" -name '*.class')
+    $(find "$work/classes" -name '*.class') "${extra_jars[@]}"
 
 echo "linking resources"
 # The licences of what the APK carries: the third-party notices, SDL's and
