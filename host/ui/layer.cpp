@@ -11,12 +11,17 @@
 #include "install/user_data.hpp"
 #include "settings/settings.hpp"
 
+#if defined(__ANDROID__)
+#include "platform/android_jni.hpp"
+#endif
+
 #include "backends/imgui_impl_sdl3.h"
 #include "imgui.h"
 
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -224,6 +229,7 @@ bool Layer::handle_event(const SDL_Event &event) {
             return true;
         }
     }
+    if (edge_swipe(event)) return true;
     switch (event.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -289,6 +295,57 @@ bool Layer::handle_event(const SDL_Event &event) {
     if (!interactive_) return false;
     ImGui_ImplSDL3_ProcessEvent(&event);
     return true;
+}
+
+bool Layer::edge_swipe(const SDL_Event &event) {
+#if defined(__ANDROID__)
+    static const bool round = android::screen_round();
+    if (!round) return false;
+    switch (event.type) {
+    case SDL_EVENT_FINGER_DOWN:
+        edge_finger_.reset();
+        edge_swallow_ = false;
+        // Wear OS goes back with a swipe to the right from the left edge.
+        if (interactive_ && event.tfinger.x < 0.15f) {
+            edge_finger_ = event.tfinger.fingerID;
+            edge_x_ = event.tfinger.x;
+            edge_y_ = event.tfinger.y;
+        }
+        return false;
+    case SDL_EVENT_FINGER_MOTION:
+        if (edge_finger_ && *edge_finger_ == event.tfinger.fingerID && !edge_swallow_) {
+            const float dx = event.tfinger.x - edge_x_;
+            const float dy = std::abs(event.tfinger.y - edge_y_);
+            if (dx > 0.25f && dx > dy * 2.0f) {
+                back_ = interactive_;
+                edge_swallow_ = true;
+                // Let go of the row under the thumb away from it, so the
+                // swipe does not also press it.
+                ImGuiIO &io = ImGui::GetIO();
+                io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+                io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+            }
+        }
+        return edge_swallow_ && edge_finger_ && *edge_finger_ == event.tfinger.fingerID;
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED: {
+        const bool ours = edge_swallow_ && edge_finger_ && *edge_finger_ == event.tfinger.fingerID;
+        if (edge_finger_ && *edge_finger_ == event.tfinger.fingerID) edge_finger_.reset();
+        if (ours) edge_swallow_ = false;
+        return false;
+    }
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        // The mouse SDL makes of that touch.
+        return edge_swallow_ && (event.type == SDL_EVENT_MOUSE_MOTION ? event.motion.which : event.button.which) ==
+                                    SDL_TOUCH_MOUSEID;
+    default: return false;
+    }
+#else
+    (void)event;
+    return false;
+#endif
 }
 
 void Layer::resolve_escape() {

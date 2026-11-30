@@ -84,6 +84,7 @@ public:
 
 private:
     bool handle_event(const SDL_Event &event);
+    bool edge_swipe(const SDL_Event &event);
     void resolve_escape();
     void apply_theme();
 
@@ -102,6 +103,12 @@ private:
     bool gamepad_armed_{};
     bool menu_toggle_{};
     bool back_{};
+    // A watch's swipe from the left edge in a screen, read as Back: the
+    // system's swipe-to-dismiss is off so it never closes the game.
+    std::optional<std::uint64_t> edge_finger_;  // SDL_FingerID
+    float edge_x_{};
+    float edge_y_{};
+    bool edge_swallow_{};  // the swipe went back: its touch no longer reaches ImGui
     bool capturing_binding_{};
     std::optional<std::uint16_t> captured_binding_;
     std::optional<std::filesystem::path> dropped_;

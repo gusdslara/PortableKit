@@ -2,5 +2,10 @@
 <resources>
     <!-- The game gives its own name in its resources (build_apk.sh GAME_RES). -->
     <string name="app_name">PortableKit</string>
-    <style name="AppTheme" parent="android:Theme.NoTitleBar.Fullscreen" />
+    <!-- No swipe-to-dismiss on a watch: a thumb dragging the stick or the
+         camera from the left edge must not close the game. In the menu that
+         swipe goes back instead (ui/layer.cpp). Phones ignore it. -->
+    <style name="AppTheme" parent="android:Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowSwipeToDismiss">false</item>
+    </style>
 </resources>

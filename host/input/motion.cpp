@@ -362,16 +362,18 @@ bool gyro_turn(SDL_Gamepad *pad, SDL_Window *window, float &yaw_degrees, float &
         const float tau = 1.0f / (2.0f * 3.14159265f * cutoff);
         return 1.0f / (1.0f + tau / seconds);
     };
-    constexpr float kMinCutoff = 0.8f;   // Hz, holding still
-    constexpr float kBeta = 0.003f;      // Hz more per degree a second squared
+    // Tuned for aiming: a still hand holds the aim, and any deliberate turn
+    // comes through at once. A lower cutoff (0.8 Hz before) left the view
+    // trailing the hand by a fifth of a second, like a film camera.
+    constexpr float kMinCutoff = 3.0f;   // Hz, holding still
+    constexpr float kBeta = 0.02f;       // Hz more per degree a second squared
     constexpr float kSlopeCutoff = 1.0f; // Hz, for the rate of change itself
-    constexpr float kStill = 2.0f;       // degrees a second: below, nothing
-    constexpr float kEase = 8.0f;        // ... eased in up to this
-    constexpr float kMaxRate = 180.0f;   // degrees a second at most
-    // Gyro sensitivity 100% turns the camera half as far as the device turns:
-    // the game's camera carries its own momentum on top, and one to one read
-    // as too fast in play (checked on a Galaxy S23 in PO).
-    constexpr float kGain = 0.5f;
+    constexpr float kStill = 1.0f;       // degrees a second: below, nothing
+    constexpr float kEase = 4.0f;        // ... eased in up to this
+    constexpr float kMaxRate = 720.0f;   // degrees a second at most
+    // Gyro sensitivity 100% turns the view as far as the device turned. A
+    // game whose camera adds momentum of its own scales it down there.
+    constexpr float kGain = 1.0f;
     float smooth[2];
     for (int i = 0; i < 2; ++i) {
         const float slope = (rates[i] - s.gyro_rate[i]) / seconds;
