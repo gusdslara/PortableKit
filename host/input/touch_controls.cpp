@@ -132,6 +132,11 @@ std::uint16_t dpad_buttons(Point offset, float reach) {
     return kSectors[sector];
 }
 
+std::uint16_t stick_dpad(Point stick) {
+    if (std::hypot(stick.x, stick.y) < 0.5f) return 0u;
+    return dpad_buttons(stick, 1.0f);
+}
+
 Point stick_deflection(Point offset, float reach, float dead_zone) {
     const float length = std::hypot(offset.x, offset.y);
     if (!(reach > 0.0f) || length <= reach * dead_zone) return {};

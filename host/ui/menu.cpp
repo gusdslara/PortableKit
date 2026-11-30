@@ -1224,8 +1224,9 @@ void Menu::controls() {
             return options;
         };
         if (toggle_row("D-pad", s.touch_dpad,
-                       off(options_for("input.touch_dpad", "A D-pad at the left edge, for the game's menus and its "
-                                                           "D-pad controls. Off gives its place to the stick.")))) {
+                       off(options_for("input.touch_dpad", "A D-pad at the left edge, for the game's D-pad controls. "
+                                                           "Off gives its place to the stick, which moves "
+                                                           "the game's menus where the game supports it.")))) {
             s.touch_dpad = !s.touch_dpad;
             settings::save();
         }

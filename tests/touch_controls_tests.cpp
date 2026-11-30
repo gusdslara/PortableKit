@@ -92,6 +92,10 @@ void test_dpad() {
     check(dpad_buttons({-60.0f, 60.0f}, r) == 0xC0u, "down and left together");
     check(dpad_buttons({80.0f, -20.0f}, r) == 0x20u, "a little off right is still right alone");
     check(dpad_buttons({5.0f, 5.0f}, r) == 0u, "the middle presses nothing");
+    check(stick_dpad({0.0f, 0.4f}) == 0u, "a stick pushed less than halfway presses no direction");
+    check(stick_dpad({0.0f, 0.6f}) == 0x40u, "a stick pushed down presses down");
+    check(stick_dpad({-1.0f, 0.0f}) == 0x80u, "a stick pushed left presses left");
+    check(stick_dpad({0.5f, -0.5f}) == 0x30u, "a diagonal stick presses both directions");
 
     Controls controls;
     const Layout layout = make_layout(1280.0f, 576.0f, {}, 1.0f);

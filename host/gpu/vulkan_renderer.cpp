@@ -5544,6 +5544,9 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
     if (impl_->touch_visible) {
         pad.buttons |= impl_->touch.buttons();
         const input::touch::Point stick = impl_->touch.stick();
+        // In a game's menus that answer only the D-pad, the stick presses it too.
+        if (const auto moves_dpad = portablekit::game().stick_moves_dpad; moves_dpad != nullptr && moves_dpad())
+            pad.buttons |= input::touch::stick_dpad(stick);
         analog_x += static_cast<int>(std::lround(stick.x * 127.0f));
         analog_y += static_cast<int>(std::lround(stick.y * 127.0f));
     }

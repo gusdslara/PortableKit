@@ -307,6 +307,11 @@ struct GameProfile {
     // frame while the controls are drawn; `glyphs` arrives filled with
     // Glyph::Symbol. Null: every control shows its PSP symbol.
     void (*touch_glyphs)(input::touch::Glyphs &glyphs) = nullptr;
+    // Whether the on-screen stick should press the D-pad now as well, for a
+    // game whose menus answer only the D-pad: true in its menus, false while
+    // it plays, where the D-pad may do something else. Read from the thread
+    // that samples the pad, once a sample. Null: the stick is only a stick.
+    bool (*stick_moves_dpad)() = nullptr;
 
     // --- The game's camera and view ----------------------------------------
     // Drives the game's own camera from what the player asks of it

@@ -82,6 +82,9 @@ struct Layout {
 // it, two adjacent ones between, as a PSP D-pad can press them; nothing in
 // the middle (a fifth of the reach).
 [[nodiscard]] std::uint16_t dpad_buttons(Point offset, float reach);
+// The D-pad directions a stick (each axis -1..1, as Controls::stick gives it)
+// presses when it stands in for the D-pad: nothing until it is pushed halfway.
+[[nodiscard]] std::uint16_t stick_dpad(Point stick);
 
 // Stick deflection for a thumb at `offset` from the stick's centre, each axis
 // -1..1 (right and down positive), with a dead zone as a fraction of `reach`.
