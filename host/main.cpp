@@ -3,6 +3,9 @@
 
 #include "app_paths.hpp"
 #include "corpus_library.hpp"
+#if defined(PORTABLEKIT_C_CORPUS)
+#include "c_corpus_prepare.hpp"
+#endif
 
 #include "adhoc/client.hpp"
 #include "adhoc/discovery.hpp"
@@ -435,6 +438,17 @@ int main(int argc, char **argv) {
         // recompiler fault from a system-layer one.
         if (std::getenv("PSPRECOMP_NO_AOT") != nullptr) {
             std::cout << "PSPRECOMP_NO_AOT: recompiled code not registered; it runs under the interpreter.\n";
+        } else if (const char *corpus_path = std::getenv("PSPRECOMP_CORPUS_LIBRARY");
+                   corpus_path != nullptr && *corpus_path != '\0') {
+            // A corpus library in place of the linked one: a C corpus being
+            // checked against the C++ build, for instance.
+            std::string error;
+            if (const auto corpus = portablekit::open_corpus_library(corpus_path, sha256, error)) {
+                corpus->install(runtime);
+                std::cout << "Corpus:     " << corpus_path << (corpus->register_c != nullptr ? " (C)" : "") << "\n";
+            } else {
+                throw psprecomp::Error("PSPRECOMP_CORPUS_LIBRARY " + std::string(corpus_path) + ": " + error);
+            }
         } else if (known_executable && variant == nullptr) {
             psprecomp::register_generated_functions(runtime);
         } else if (variant != nullptr) {
@@ -445,10 +459,35 @@ int main(int argc, char **argv) {
                 std::cout << "No recompiled code for " << variant->name << " (" << library.string()
                           << "); it runs under the interpreter.\n";
             else if (const auto corpus = portablekit::open_corpus_library(library, sha256, error))
-                corpus->register_all(runtime);
+                corpus->install(runtime);
             else
                 std::cerr << "warning: cannot use " << library.string() << ": " << error << "\n";
         }
+#if defined(PORTABLEKIT_C_CORPUS)
+        // No recompiled code shipped: build it from the player's executable on
+        // this device, once, into a sealed cache (host/c_corpus_prepare.hpp).
+        if (runtime.function_count() == 0u && known_executable && std::getenv("PSPRECOMP_NO_AOT") == nullptr &&
+            std::getenv("PORTABLEKIT_NO_C_CORPUS") == nullptr)
+        {
+            // The first start translates and compiles the game: minutes on a
+            // phone. Show it on the setup screens when there are any.
+            std::unique_ptr<portablekit::install::InstallerUi> ui;
+            if (!portablekit::c_corpus::main_corpus_ready(executable, sha256, load_base))
+                ui = portablekit::install::make_installer_ui();
+            if (ui) {
+                portablekit::install::InstallerUi *screen = ui.get();
+                portablekit::c_corpus::set_progress_sink([screen](const portablekit::c_corpus::Progress &step) {
+                    screen->progress(step.what, step.done, step.total);
+                });
+                ui->run_task("Preparing the game (first start only)", [&] {
+                    (void)portablekit::c_corpus::install_main_corpus(runtime, executable, sha256, load_base);
+                });
+                portablekit::c_corpus::set_progress_sink({});
+            } else {
+                (void)portablekit::c_corpus::install_main_corpus(runtime, executable, sha256, load_base);
+            }
+        }
+#endif
         portablekit::install_system(runtime, elf, paths);
 
         std::cout << portablekit::game().app_name << " PSP bootstrap\n"

@@ -192,8 +192,59 @@ target_link_libraries(psp_analyze PRIVATE psprecomp_core)
 target_compile_definitions(psp_analyze PRIVATE
     PSPRECOMP_DEFAULT_NIDS_CSV="${PORTABLEKIT_ROOT}/configs/nids.csv")
 
+# The recompiler as a library (include/psprecomp/codegen.hpp): psp_recomp, and
+# a port that generates its corpus on the player's device, link it.
+add_library(psprecomp_codegen OBJECT "${PORTABLEKIT_ROOT}/src/codegen.cpp")
+target_link_libraries(psprecomp_codegen PUBLIC psprecomp_core)
+target_compile_definitions(psprecomp_codegen PRIVATE $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+
 add_executable(psp_recomp "${PORTABLEKIT_ROOT}/tools/codegen_main.cpp")
-target_link_libraries(psp_recomp PRIVATE psprecomp_core)
+target_link_libraries(psp_recomp PRIVATE psprecomp_codegen psprecomp_core)
+
+# A C corpus compiled on the player's device (docs/C_CORPUS.md): TinyCC as the
+# shared library libtcc, and the sealed cache and loader that use it.
+option(PORTABLEKIT_C_CORPUS "Build TinyCC and the C corpus cache (host/c_corpus_cache.hpp)" OFF)
+option(PORTABLEKIT_C_CORPUS_COMPACT "Translate only what the analysis reaches when preparing on the device" OFF)
+if(PORTABLEKIT_C_CORPUS)
+    enable_language(C)
+    include("${PORTABLEKIT_ROOT}/third_party/tinycc/tinycc.cmake")
+    # corpus_abi.h goes into the program: a device has no include tree.
+    set(_portablekit_abi_header "${PORTABLEKIT_ROOT}/include/psprecomp/corpus_abi.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_portablekit_abi_header}")
+    file(READ "${_portablekit_abi_header}" _portablekit_abi_text)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/portablekit_generated/portablekit_corpus_abi_h.inc.new"
+         "R\"PKCABI(${_portablekit_abi_text})PKCABI\"\n")
+    configure_file("${CMAKE_CURRENT_BINARY_DIR}/portablekit_generated/portablekit_corpus_abi_h.inc.new"
+                   "${CMAKE_CURRENT_BINARY_DIR}/portablekit_generated/portablekit_corpus_abi_h.inc" COPYONLY)
+    # What a cache was translated by: a hash over the recompiler and what it
+    # reads. Part of every seal, so a new translator rebuilds the caches.
+    set(_portablekit_translator_inputs
+        "${PORTABLEKIT_ROOT}/src/codegen.cpp" "${PORTABLEKIT_ROOT}/src/decoder.cpp"
+        "${PORTABLEKIT_ROOT}/src/program_analysis.cpp" "${PORTABLEKIT_ROOT}/src/elf32.cpp"
+        "${PORTABLEKIT_ROOT}/include/psprecomp/corpus_abi.h"
+        "${PORTABLEKIT_ROOT}/include/psprecomp/allegrex_context.hpp"
+        "${PORTABLEKIT_ROOT}/include/psprecomp/decoder.hpp"
+        "${PORTABLEKIT_ROOT}/include/psprecomp/codegen_policy.hpp")
+    set(_portablekit_translator_text "")
+    foreach(_input IN LISTS _portablekit_translator_inputs)
+        file(SHA256 "${_input}" _input_hash)
+        string(APPEND _portablekit_translator_text "${_input_hash}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_input}")
+    endforeach()
+    string(SHA256 _portablekit_translator_id "${_portablekit_translator_text}")
+    string(SUBSTRING "${_portablekit_translator_id}" 0 16 _portablekit_translator_id)
+    set(PORTABLEKIT_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/portablekit_generated" CACHE INTERNAL "")
+    file(WRITE "${PORTABLEKIT_GENERATED_DIR}/portablekit_translator_id.h.new"
+         "#define PORTABLEKIT_TRANSLATOR_ID \"${_portablekit_translator_id}\"\n")
+    configure_file("${PORTABLEKIT_GENERATED_DIR}/portablekit_translator_id.h.new"
+                   "${PORTABLEKIT_GENERATED_DIR}/portablekit_translator_id.h" COPYONLY)
+    add_library(portablekit_c_corpus STATIC "${PORTABLEKIT_ROOT}/host/c_corpus_cache.cpp")
+    target_include_directories(portablekit_c_corpus
+        PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/portablekit_generated"
+        PUBLIC "${PORTABLEKIT_ROOT}/host")
+    target_link_libraries(portablekit_c_corpus PUBLIC tcc psprecomp_core)
+    target_compile_features(portablekit_c_corpus PUBLIC cxx_std_20)
+endif()
 
 add_executable(dump_function "${PORTABLEKIT_ROOT}/tools/dump_function.cpp")
 target_link_libraries(dump_function PRIVATE psprecomp_core)
@@ -222,6 +273,24 @@ if(PSPRECOMP_BUILD_TESTS)
             add_test(NAME portablekit_codegen_registration
                 COMMAND "${Python3_EXECUTABLE}" "${PORTABLEKIT_ROOT}/tests/codegen_registration_test.py"
                         "$<TARGET_FILE:psp_recomp>" "${CMAKE_CXX_COMPILER}" "${CMAKE_COMMAND}")
+            # psp_recomp --lang c, instruction by instruction against the C++.
+            include(CheckLanguage)
+            check_language(C)
+            if(CMAKE_C_COMPILER)
+                enable_language(C)
+                add_executable(psprecomp_c_corpus_tests "${PORTABLEKIT_ROOT}/tests/c_corpus_tests.cpp")
+                target_link_libraries(psprecomp_c_corpus_tests PRIVATE psprecomp_core ${CMAKE_DL_LIBS})
+                if(PORTABLEKIT_C_CORPUS)
+                    target_link_libraries(psprecomp_c_corpus_tests PRIVATE portablekit_c_corpus)
+                    target_compile_definitions(psprecomp_c_corpus_tests PRIVATE PORTABLEKIT_C_CORPUS=1)
+                endif()
+                add_dependencies(psprecomp_c_corpus_tests psp_recomp)
+                add_test(NAME portablekit_codegen_c
+                    COMMAND "${Python3_EXECUTABLE}" "${PORTABLEKIT_ROOT}/tests/codegen_c_test.py"
+                            "$<TARGET_FILE:psprecomp_c_corpus_tests>" "$<TARGET_FILE:psp_recomp>"
+                            "${CMAKE_CXX_COMPILER}" "${CMAKE_C_COMPILER}"
+                            $<$<BOOL:${PORTABLEKIT_C_CORPUS}>:--cache>)
+            endif()
         endif()
     endif()
 endif()

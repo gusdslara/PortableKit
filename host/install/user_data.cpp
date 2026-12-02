@@ -1,6 +1,10 @@
 #include "../profile.hpp"
 #include "install/user_data.hpp"
 
+#if defined(PORTABLEKIT_ANDROID_APP)
+#include <android/log.h>
+#endif
+
 #include "app_paths.hpp"
 
 #include "psprecomp/common.hpp"
@@ -169,7 +173,49 @@ private:
 
 } // namespace
 
+#if defined(PORTABLEKIT_ANDROID_APP)
+namespace {
+// Android drops a native program's stdout: send each line to logcat instead
+// (tag PortableKit), where `adb logcat -s PortableKit` reads it.
+class LogcatLines final : public std::streambuf {
+public:
+    explicit LogcatLines(int priority) : priority_(priority) {}
+
+protected:
+    int overflow(int c) override {
+        if (c == traits_type::eof()) return 0;
+        if (c == '\n') flush_line();
+        else line_.push_back(static_cast<char>(c));
+        return c;
+    }
+    std::streamsize xsputn(const char *text, std::streamsize count) override {
+        for (std::streamsize i = 0; i < count; ++i) overflow(static_cast<unsigned char>(text[i]));
+        return count;
+    }
+    // std::cerr syncs after every insertion: a line goes out only when it
+    // ends, so each logcat entry is one whole line.
+    int sync() override { return 0; }
+
+private:
+    void flush_line() {
+        __android_log_write(priority_, "PortableKit", line_.c_str());
+        line_.clear();
+    }
+    int priority_;
+    std::string line_;
+};
+} // namespace
+#endif
+
 void start_log_file() {
+#if defined(PORTABLEKIT_ANDROID_APP)
+    static bool started = false;
+    if (started) return;
+    started = true;
+    std::cout.rdbuf(new LogcatLines(ANDROID_LOG_INFO));
+    std::clog.rdbuf(new LogcatLines(ANDROID_LOG_INFO));
+    std::cerr.rdbuf(new LogcatLines(ANDROID_LOG_WARN));
+#endif
 #if !defined(PORTABLEKIT_ANDROID_APP)
     static bool started = false;
     if (started || portablekit::env("NO_LOG_FILE") != nullptr) return;
