@@ -435,6 +435,17 @@ int main(int argc, char **argv) {
         // recompiler fault from a system-layer one.
         if (std::getenv("PSPRECOMP_NO_AOT") != nullptr) {
             std::cout << "PSPRECOMP_NO_AOT: recompiled code not registered; it runs under the interpreter.\n";
+        } else if (const char *corpus_path = std::getenv("PSPRECOMP_CORPUS_LIBRARY");
+                   corpus_path != nullptr && *corpus_path != '\0') {
+            // A corpus library in place of the linked one: a C corpus being
+            // checked against the C++ build, for instance.
+            std::string error;
+            if (const auto corpus = portablekit::open_corpus_library(corpus_path, sha256, error)) {
+                corpus->install(runtime);
+                std::cout << "Corpus:     " << corpus_path << (corpus->register_c != nullptr ? " (C)" : "") << "\n";
+            } else {
+                throw psprecomp::Error("PSPRECOMP_CORPUS_LIBRARY " + std::string(corpus_path) + ": " + error);
+            }
         } else if (known_executable && variant == nullptr) {
             psprecomp::register_generated_functions(runtime);
         } else if (variant != nullptr) {
@@ -445,7 +456,7 @@ int main(int argc, char **argv) {
                 std::cout << "No recompiled code for " << variant->name << " (" << library.string()
                           << "); it runs under the interpreter.\n";
             else if (const auto corpus = portablekit::open_corpus_library(library, sha256, error))
-                corpus->register_all(runtime);
+                corpus->install(runtime);
             else
                 std::cerr << "warning: cannot use " << library.string() << ": " << error << "\n";
         }

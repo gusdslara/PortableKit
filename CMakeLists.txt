@@ -192,8 +192,14 @@ target_link_libraries(psp_analyze PRIVATE psprecomp_core)
 target_compile_definitions(psp_analyze PRIVATE
     PSPRECOMP_DEFAULT_NIDS_CSV="${PORTABLEKIT_ROOT}/configs/nids.csv")
 
+# The recompiler as a library (include/psprecomp/codegen.hpp): psp_recomp, and
+# a port that generates its corpus on the player's device, link it.
+add_library(psprecomp_codegen OBJECT "${PORTABLEKIT_ROOT}/src/codegen.cpp")
+target_link_libraries(psprecomp_codegen PUBLIC psprecomp_core)
+target_compile_definitions(psprecomp_codegen PRIVATE $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+
 add_executable(psp_recomp "${PORTABLEKIT_ROOT}/tools/codegen_main.cpp")
-target_link_libraries(psp_recomp PRIVATE psprecomp_core)
+target_link_libraries(psp_recomp PRIVATE psprecomp_codegen psprecomp_core)
 
 add_executable(dump_function "${PORTABLEKIT_ROOT}/tools/dump_function.cpp")
 target_link_libraries(dump_function PRIVATE psprecomp_core)
@@ -222,6 +228,19 @@ if(PSPRECOMP_BUILD_TESTS)
             add_test(NAME portablekit_codegen_registration
                 COMMAND "${Python3_EXECUTABLE}" "${PORTABLEKIT_ROOT}/tests/codegen_registration_test.py"
                         "$<TARGET_FILE:psp_recomp>" "${CMAKE_CXX_COMPILER}" "${CMAKE_COMMAND}")
+            # psp_recomp --lang c, instruction by instruction against the C++.
+            include(CheckLanguage)
+            check_language(C)
+            if(CMAKE_C_COMPILER)
+                enable_language(C)
+                add_executable(psprecomp_c_corpus_tests "${PORTABLEKIT_ROOT}/tests/c_corpus_tests.cpp")
+                target_link_libraries(psprecomp_c_corpus_tests PRIVATE psprecomp_core ${CMAKE_DL_LIBS})
+                add_dependencies(psprecomp_c_corpus_tests psp_recomp)
+                add_test(NAME portablekit_codegen_c
+                    COMMAND "${Python3_EXECUTABLE}" "${PORTABLEKIT_ROOT}/tests/codegen_c_test.py"
+                            "$<TARGET_FILE:psprecomp_c_corpus_tests>" "$<TARGET_FILE:psp_recomp>"
+                            "${CMAKE_CXX_COMPILER}" "${CMAKE_C_COMPILER}")
+            endif()
         endif()
     endif()
 endif()
