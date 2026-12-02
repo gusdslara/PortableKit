@@ -188,6 +188,10 @@ typedef struct PsprecompCServices {
     double (*round_ties_to_even)(double);
     uint32_t (*count_leading_zeros)(uint32_t);
     uint32_t (*bit_reverse)(uint32_t);
+    /* Integer division for a target whose compiler calls a run-time helper
+     * (TinyCC on 32-bit ARM): quotient in the low word, remainder in the high. */
+    uint64_t (*divide_signed)(int32_t dividend, int32_t divisor);
+    uint64_t (*divide_unsigned)(uint32_t dividend, uint32_t divisor);
 } PsprecompCServices;
 
 #if defined(__cplusplus)
@@ -271,7 +275,34 @@ union psprecomp_c_bits {
     static uint32_t pk_slow_load32(const PsprecompCFastView *v, uint32_t a) { return pk_svc->slow_load32(v, a); } \
     static void pk_slow_store8(const PsprecompCFastView *v, uint32_t a, uint8_t x) { pk_svc->slow_store8(v, a, x); } \
     static void pk_slow_store16(const PsprecompCFastView *v, uint32_t a, uint16_t x) { pk_svc->slow_store16(v, a, x); } \
-    static void pk_slow_store32(const PsprecompCFastView *v, uint32_t a, uint32_t x) { pk_svc->slow_store32(v, a, x); }
+    static void pk_slow_store32(const PsprecompCFastView *v, uint32_t a, uint32_t x) { pk_svc->slow_store32(v, a, x); } \
+    PSPRECOMP_C_COMPILER_HELPERS
+
+/* TinyCC calls a few helpers by name: block copies and clears, and on 32-bit
+ * ARM integer division. Each unit defines them itself, statically, so its
+ * object references nothing outside it and can be relocated anywhere: no
+ * branch to the program, whatever the distance. */
+#if defined(__TINYC__) && defined(__arm__)
+#define PSPRECOMP_C_COMPILER_HELPERS \
+    static void __aeabi_memset(void *d, unsigned n, int c) { \
+        unsigned char *p = (unsigned char *)d; while (n--) *p++ = (unsigned char)c; } \
+    static void __aeabi_memmove4(void *d, const void *s, unsigned n) { \
+        unsigned char *p = (unsigned char *)d; const unsigned char *q = (const unsigned char *)s; \
+        if (p < q) { while (n--) *p++ = *q++; } else { p += n; q += n; while (n--) *--p = *--q; } } \
+    static int __aeabi_idiv(int a, int b) { return (int)(uint32_t)pk_svc->divide_signed(a, b); } \
+    static uint64_t __aeabi_idivmod(int a, int b) { return pk_svc->divide_signed(a, b); } \
+    static unsigned __aeabi_uidiv(unsigned a, unsigned b) { return (uint32_t)pk_svc->divide_unsigned(a, b); } \
+    static uint64_t __aeabi_uidivmod(unsigned a, unsigned b) { return pk_svc->divide_unsigned(a, b); }
+#elif defined(__TINYC__)
+#define PSPRECOMP_C_COMPILER_HELPERS \
+    static void *memset(void *d, int c, unsigned long n) { \
+        unsigned char *p = (unsigned char *)d; while (n--) *p++ = (unsigned char)c; return d; } \
+    static void *memmove(void *d, const void *s, unsigned long n) { \
+        unsigned char *p = (unsigned char *)d; const unsigned char *q = (const unsigned char *)s; \
+        if (p < q) { while (n--) *p++ = *q++; } else { p += n; q += n; while (n--) *--p = *--q; } return d; }
+#else
+#define PSPRECOMP_C_COMPILER_HELPERS
+#endif
 
 #endif /* __cplusplus */
 

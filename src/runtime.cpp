@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <csetjmp>
 #include <exception>
 #include <bit>
@@ -1776,6 +1777,17 @@ struct RuntimeCorpusCServices {
                 value = ((value >> 4u) & 0x0F0F0F0Fu) | ((value & 0x0F0F0F0Fu) << 4u);
                 value = ((value >> 8u) & 0x00FF00FFu) | ((value & 0x00FF00FFu) << 8u);
                 return (value >> 16u) | (value << 16u);
+            },
+            // Callers never divide by zero or INT32_MIN by -1: the emitted
+            // DIV and DIVU handle those first, as the C++ does.
+            [](std::int32_t dividend, std::int32_t divisor) -> std::uint64_t {
+                if (divisor == 0 || (dividend == INT32_MIN && divisor == -1)) return 0u;
+                return static_cast<std::uint32_t>(dividend / divisor) |
+                    (static_cast<std::uint64_t>(static_cast<std::uint32_t>(dividend % divisor)) << 32u);
+            },
+            [](std::uint32_t dividend, std::uint32_t divisor) -> std::uint64_t {
+                if (divisor == 0u) return 0u;
+                return (dividend / divisor) | (static_cast<std::uint64_t>(dividend % divisor) << 32u);
             },
         };
         return services;

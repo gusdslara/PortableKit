@@ -4,6 +4,10 @@
 //       writes an executable with a few samples of every kind of instruction
 //       the decoder knows (control flow aside), each followed by `jr $ra`.
 //   psprecomp_c_corpus_tests compare CPP_LIBRARY C_LIBRARY FIXTURE
+//   psprecomp_c_corpus_tests compare-cache CPP_LIBRARY C_SOURCES FIXTURE CACHE
+//       (with PORTABLEKIT_C_CORPUS) compiles the C sources with libtcc into a
+//       sealed cache, loads it with host/c_corpus_cache's own loader and
+//       compares as above.
 //       registers each corpus (built from that executable by
 //       tests/codegen_c_test.py) in a Runtime of its own, runs every sample
 //       from the same random state in both, and requires the same registers,
@@ -12,12 +16,18 @@
 // No game data: the instructions are pseudo-random words the decoder accepts.
 #include "psprecomp/decoder.hpp"
 #include "psprecomp/runtime.hpp"
+#if defined(PORTABLEKIT_C_CORPUS)
+#include "c_corpus_cache.hpp"
+#endif
 
 #include <dlfcn.h>
+
+#include <filesystem>
 
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -138,7 +148,8 @@ bool same(const psprecomp::AllegrexContext &a, const psprecomp::AllegrexContext 
     return std::memcmp(&a, &b, sizeof(a)) == 0;
 }
 
-int compare(const char *cpp_path, const char *c_path, const char *fixture_path) {
+int compare(const char *cpp_path, const std::function<bool(psprecomp::Runtime &)> &install_c,
+            const char *fixture_path) {
     std::ifstream fixture(fixture_path, std::ios::binary);
     const std::vector<char> image((std::istreambuf_iterator<char>(fixture)), std::istreambuf_iterator<char>());
     const auto word_at = [&image](std::uint32_t pc) {
@@ -148,21 +159,17 @@ int compare(const char *cpp_path, const char *c_path, const char *fixture_path) 
         return word;
     };
     void *cpp_library = open(cpp_path);
-    void *c_library = open(c_path);
-    if (cpp_library == nullptr || c_library == nullptr) return 1;
+    if (cpp_library == nullptr) return 1;
     const auto register_cpp =
         reinterpret_cast<void (*)(psprecomp::CorpusRuntime &)>(dlsym(cpp_library, "portablekit_corpus_register"));
-    const auto register_c = reinterpret_cast<void (*)(PsprecompCRuntime *, const PsprecompCServices *)>(
-        dlsym(c_library, "register_generated_functions"));
-    if (register_cpp == nullptr || register_c == nullptr) {
-        std::fprintf(stderr, "missing registration entry points\n");
+    if (register_cpp == nullptr) {
+        std::fprintf(stderr, "missing registration entry point\n");
         return 1;
     }
     psprecomp::Runtime cpp_runtime(32u * 1024u * 1024u);
     psprecomp::Runtime c_runtime(32u * 1024u * 1024u);
     register_cpp(cpp_runtime);
-    register_c(reinterpret_cast<PsprecompCRuntime *>(static_cast<psprecomp::CorpusRuntime *>(&c_runtime)),
-               &psprecomp::corpus_c_services());
+    if (!install_c(c_runtime)) return 1;
 
     std::size_t checked = 0u, failed = 0u;
     for (std::uint32_t pc = kBase;; pc += 12u) {
@@ -216,7 +223,34 @@ int compare(const char *cpp_path, const char *c_path, const char *fixture_path) 
 
 int main(int argc, char **argv) {
     if (argc == 3 && std::strcmp(argv[1], "fixture") == 0) return write_fixture(argv[2]);
-    if (argc == 5 && std::strcmp(argv[1], "compare") == 0) return compare(argv[2], argv[3], argv[4]);
+    if (argc == 5 && std::strcmp(argv[1], "compare") == 0) {
+        const char *c_path = argv[3];
+        return compare(argv[2], [c_path](psprecomp::Runtime &runtime) {
+            void *library = open(c_path);
+            const auto register_c = library == nullptr ? nullptr
+                : reinterpret_cast<void (*)(PsprecompCRuntime *, const PsprecompCServices *)>(
+                      dlsym(library, "register_generated_functions"));
+            if (register_c == nullptr) return false;
+            register_c(reinterpret_cast<PsprecompCRuntime *>(static_cast<psprecomp::CorpusRuntime *>(&runtime)),
+                       &psprecomp::corpus_c_services());
+            return true;
+        }, argv[4]);
+    }
+#if defined(PORTABLEKIT_C_CORPUS)
+    if (argc == 6 && std::strcmp(argv[1], "compare-cache") == 0) {
+        const std::filesystem::path sources = argv[3], cache = argv[5];
+        return compare(argv[2], [&](psprecomp::Runtime &runtime) {
+            portablekit::c_corpus::CompileOptions options;
+            options.sources = portablekit::c_corpus::corpus_sources(sources, "recomp");
+            options.cache_dir = cache;
+            options.identity = "test fixture";
+            portablekit::c_corpus::compile(options);
+            const auto report = portablekit::c_corpus::load(cache, "test fixture", runtime);
+            std::printf("cache: %zu objects, %zu bytes of code\n", report.objects, report.code_bytes);
+            return report.objects == options.sources.size();
+        }, argv[4]);
+    }
+#endif
     std::fprintf(stderr, "usage: %s fixture OUT.elf | compare CPP_LIBRARY C_LIBRARY FIXTURE\n", argv[0]);
     return 2;
 }

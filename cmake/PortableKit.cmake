@@ -459,6 +459,17 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
         "${GAME_PROFILE_DIR}/host"
         "${GAME_PROFILE_DIR}/generated")
     target_link_libraries(${target} PRIVATE psprecomp_core ${CMAKE_DL_LIBS})
+    # A port that ships no recompiled code builds it on the device
+    # (host/c_corpus_prepare.hpp).
+    if(PORTABLEKIT_C_CORPUS)
+        target_sources(${target} PRIVATE "${PORTABLEKIT_ROOT}/host/c_corpus_prepare.cpp")
+        target_link_libraries(${target} PRIVATE portablekit_c_corpus psprecomp_codegen)
+        target_include_directories(${target} PRIVATE "${PORTABLEKIT_GENERATED_DIR}")
+        target_compile_definitions(${target} PRIVATE PORTABLEKIT_C_CORPUS=1)
+        if(PORTABLEKIT_C_CORPUS_COMPACT)
+            target_compile_definitions(${target} PRIVATE PORTABLEKIT_C_CORPUS_COMPACT=1)
+        endif()
+    endif()
     _portablekit_link_hle_extensions(${target})
     if(WIN32)
         # The ad hoc client's and server's sockets, and the list of interfaces.

@@ -1924,17 +1924,17 @@ void write_c_unit_registration(std::ostream &out, std::uint32_t bucket, const st
 }
 
 // The C registry: import wrappers, the executable's hash, the ABI version and
-// the function that registers every unit.
+// <corpus>_register_imports. It names no unit, so a loader can relocate it and
+// each unit on their own. `all` is registry_function, which registers every
+// unit and the imports, for a corpus linked as one library.
 template <class Units>
-void write_c_registry(std::ostream &registry, const Units &units, const std::vector<psprecomp::PspImport> &imports,
-                      const std::string &registry_function, const std::filesystem::path &elf_path) {
+void write_c_registry(std::ostream &registry, std::ostream &all, const Units &units,
+                      const std::vector<psprecomp::PspImport> &imports, const std::string &registry_function,
+                      const std::filesystem::path &elf_path) {
     const std::string corpus_name = g_symbol_prefix == "recomp" ? std::string("generated_corpus")
                                                                 : g_symbol_prefix + "_corpus";
-    registry << "#include \"psprecomp/corpus_abi.h\"\n\n";
-    for (const auto &unit : units)
-        registry << "void register_" << g_symbol_prefix << "_unit_" << unit.bucket
-                 << "(PsprecompCRuntime *, const PsprecompCServices *);\n";
-    registry << "\nstatic const PsprecompCServices *pk_svc;\n\n";
+    registry << "#include \"psprecomp/corpus_abi.h\"\n\n"
+             << "static const PsprecompCServices *pk_svc;\n\n";
     for (std::size_t i = 0; i < imports.size(); ++i) {
         registry << "static void import_" << i << "(PsprecompCRuntime *rt, PsprecompCContext *ctx) {\n"
                  << "    pk_svc->invoke_import(rt, ctx, " << i << "u, \"" << cpp_escape(imports[i].library) << "\", "
@@ -1943,17 +1943,24 @@ void write_c_registry(std::ostream &registry, const Units &units, const std::vec
     registry << "const char *" << corpus_name << "_source_sha256(void) { return \""
              << psprecomp::sha256_file(elf_path) << "\"; }\n\n"
              << "uint32_t " << corpus_name << "_c_abi_version(void) { return PSPRECOMP_C_ABI_VERSION; }\n\n"
-             << "void " << registry_function
-             << "(PsprecompCRuntime *runtime, const PsprecompCServices *services) {\n"
+             << "void " << corpus_name << "_register_imports(PsprecompCRuntime *runtime, const PsprecompCServices *services) {\n"
              << "    pk_svc = services;\n";
-    for (const auto &unit : units)
-        registry << "    register_" << g_symbol_prefix << "_unit_" << unit.bucket << "(runtime, services);\n";
     for (std::size_t i = 0; i < imports.size(); ++i) {
         registry << "    services->register_function(runtime, " << psprecomp::hex32(imports[i].stub_address)
                  << "u, &import_" << i << ", \"" << cpp_escape(imports[i].library)
                  << "::" << psprecomp::hex32(imports[i].nid) << "\");\n";
     }
     registry << "}\n";
+
+    all << "#include \"psprecomp/corpus_abi.h\"\n\n";
+    for (const auto &unit : units)
+        all << "void register_" << g_symbol_prefix << "_unit_" << unit.bucket
+            << "(PsprecompCRuntime *, const PsprecompCServices *);\n";
+    all << "void " << corpus_name << "_register_imports(PsprecompCRuntime *, const PsprecompCServices *);\n\n"
+        << "void " << registry_function << "(PsprecompCRuntime *runtime, const PsprecompCServices *services) {\n";
+    for (const auto &unit : units)
+        all << "    register_" << g_symbol_prefix << "_unit_" << unit.bucket << "(runtime, services);\n";
+    all << "    " << corpus_name << "_register_imports(runtime, services);\n}\n";
 }
 
 int generate_auto(const std::filesystem::path &elf_path,
@@ -2178,8 +2185,14 @@ int generate_auto(const std::filesystem::path &elf_path,
                                                                         : g_symbol_prefix + "_registry" + source_extension);
     expected_cpp.insert(registry_path.filename());
     std::ostringstream registry;
-    if (g_c_output) write_c_registry(registry, units, imports, registry_function, elf_path);
-    else {
+    if (g_c_output) {
+        std::ostringstream all;
+        write_c_registry(registry, all, units, imports, registry_function, elf_path);
+        const auto all_path = output_dir / (g_symbol_prefix == "recomp" ? std::string("generated_all.c")
+                                                                        : g_symbol_prefix + "_all.c");
+        expected_cpp.insert(all_path.filename());
+        (void)write_text_if_changed(all_path, all.str());
+    } else {
     registry << "#include \"psprecomp/corpus_abi.hpp\"\n#include <cstdint>\n\nnamespace psprecomp {\n";
     for (const auto &unit : units)
         registry << "void register_" << g_symbol_prefix << "_unit_" << unit.bucket << "(CorpusRuntime &runtime);\n";

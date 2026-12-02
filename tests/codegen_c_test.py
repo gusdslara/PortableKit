@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check psp_recomp --lang c against the C++ it lowers, instruction by instruction.
 
-Usage: python3 tests/codegen_c_test.py RUNNER PSP_RECOMP CXX CC
+Usage: python3 tests/codegen_c_test.py RUNNER PSP_RECOMP CXX CC [--cache]
 
 RUNNER is psprecomp_c_corpus_tests (tests/c_corpus_tests.cpp). It writes an
 executable with samples of every instruction kind; both corpora are generated
@@ -16,7 +16,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-def main(runner, recompiler, cxx, cc):
+def main(runner, recompiler, cxx, cc, cache=False):
     with tempfile.TemporaryDirectory(prefix='portablekit-c-corpus-') as directory:
         root = pathlib.Path(directory)
         elf = root / 'fixture.elf'
@@ -33,11 +33,20 @@ def main(runner, recompiler, cxx, cc):
                         '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-unused-function',
                         '-Werror=implicit-function-declaration', include, '-o', str(root / 'c.so')]
                        + [str(p) for p in sorted((root / 'c').glob('*.c'))], check=True)
-        return subprocess.run([runner, 'compare', str(root / 'cpp.so'), str(root / 'c.so'), str(elf)]).returncode
+        status = subprocess.run([runner, 'compare', str(root / 'cpp.so'), str(root / 'c.so'), str(elf)]).returncode
+        if status != 0 or not cache:
+            return status
+        # The same C, compiled on the spot by libtcc and loaded by the cache's
+        # own loader, as on a device.
+        return subprocess.run([runner, 'compare-cache', str(root / 'cpp.so'), str(root / 'c'), str(elf),
+                               str(root / 'cache')]).returncode
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 5:
+    arguments = sys.argv[1:]
+    cache = '--cache' in arguments
+    arguments = [a for a in arguments if a != '--cache']
+    if len(arguments) != 4:
         print(__doc__.strip(), file=sys.stderr)
         sys.exit(2)
-    sys.exit(main(*sys.argv[1:]))
+    sys.exit(main(*arguments, cache=cache))

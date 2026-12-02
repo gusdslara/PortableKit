@@ -121,6 +121,14 @@ lib="$work/lib/$abi"
 cp "$sdl_lib" "$lib/libSDL3.so"
 cp "$build_dir/bin/libmain.so" "$lib/"
 cp "$build_dir"/bin/lib/libavcodec.so "$build_dir"/bin/lib/libavutil.so "$lib/"
+# TinyCC, when the port compiles the player's game on the device
+# (PORTABLEKIT_C_CORPUS): a separate, replaceable LGPL library.
+tcc_lib="$(find "$build_dir" -name libtcc.so -print -quit)"
+if [[ -n "$tcc_lib" ]]; then
+    cp "$tcc_lib" "$lib/"
+    mkdir -p "$work/assets/licenses"
+    cp "${PORTABLEKIT_ROOT_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}/third_party/tinycc/COPYING" "$work/assets/licenses/TinyCC-COPYING.LGPLv2.1.txt"
+fi
 shopt -s nullglob
 overlays=("$build_dir"/bin/overlays/libovl*.so)
 if [[ -n "$overlay_limit" ]]; then overlays=("${overlays[@]:0:$overlay_limit}"); fi

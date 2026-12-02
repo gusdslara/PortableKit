@@ -3,11 +3,15 @@
 #include "hle_common.hpp"
 #include "../profile.hpp"
 #include "../overlays.hpp"
+#if defined(PORTABLEKIT_C_CORPUS)
+#include "../c_corpus_prepare.hpp"
+#endif
 
 #include "psprecomp/common.hpp"
 #include "psprecomp/elf32.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -205,7 +209,15 @@ bool user_module_code_miss(Runtime &runtime, AllegrexContext &ctx, std::uint32_t
         for (std::uint32_t i = 0; i < module.code_size; ++i) code[i] = runtime.memory().load8(module.base + i);
         const std::uint64_t hash = module_code_hash(code);
         module.code_hash = hash;
-        const bool installed = install_module_corpus(runtime, module.base, code);
+        bool installed = install_module_corpus(runtime, module.base, code);
+#if defined(PORTABLEKIT_C_CORPUS)
+        // Its code as it runs, once module_start has returned (an image that
+        // is only started runs too little to be worth compiling): translate
+        // and compile it on this device, once.
+        if (!installed && module.started && std::getenv("PORTABLEKIT_NO_C_CORPUS") == nullptr)
+            installed = c_corpus::install_module_corpus(runtime, module.name, module.base, code, module.start,
+                                                        module.inner_stubs);
+#endif
         if (installed)
             std::cout << "[module] " << module.name << " at " << psprecomp::hex32(module.base) << ": recompiled code (first run at " << psprecomp::hex32(pc) << ")\n";
         if (module.started && game().module_code_ready != nullptr) game().module_code_ready(runtime, module.name, module.base, code);

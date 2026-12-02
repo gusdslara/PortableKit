@@ -3,6 +3,9 @@
 
 #include "app_paths.hpp"
 #include "corpus_library.hpp"
+#if defined(PORTABLEKIT_C_CORPUS)
+#include "c_corpus_prepare.hpp"
+#endif
 
 #include "adhoc/client.hpp"
 #include "adhoc/discovery.hpp"
@@ -460,6 +463,13 @@ int main(int argc, char **argv) {
             else
                 std::cerr << "warning: cannot use " << library.string() << ": " << error << "\n";
         }
+#if defined(PORTABLEKIT_C_CORPUS)
+        // No recompiled code shipped: build it from the player's executable on
+        // this device, once, into a sealed cache (host/c_corpus_prepare.hpp).
+        if (runtime.function_count() == 0u && known_executable && std::getenv("PSPRECOMP_NO_AOT") == nullptr &&
+            std::getenv("PORTABLEKIT_NO_C_CORPUS") == nullptr)
+            (void)portablekit::c_corpus::install_main_corpus(runtime, executable, sha256, load_base);
+#endif
         portablekit::install_system(runtime, elf, paths);
 
         std::cout << portablekit::game().app_name << " PSP bootstrap\n"
