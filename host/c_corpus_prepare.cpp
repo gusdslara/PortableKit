@@ -124,12 +124,23 @@ void set_cache_root(const fs::path &root) { g_cache_root = root; }
 fs::path cache_root() { return g_cache_root; }
 void set_progress_sink(ProgressSink sink) { g_progress = std::move(sink); }
 
+namespace {
+std::string main_identity(const std::string &executable_sha256, std::uint32_t load_base) {
+    return "executable " + executable_sha256 + " base " + hex(load_base, 8) + (kCompact ? " compact" : " full") +
+        " translator " PORTABLEKIT_TRANSLATOR_ID;
+}
+} // namespace
+
+bool main_corpus_ready(const fs::path &executable, const std::string &executable_sha256, std::uint32_t load_base) {
+    const fs::path root = g_cache_root.empty() ? executable.parent_path() / "c-corpus" : g_cache_root;
+    return sealed(root / "main", main_identity(executable_sha256, load_base));
+}
+
 bool install_main_corpus(psprecomp::Runtime &runtime, const fs::path &executable, const std::string &executable_sha256,
                          std::uint32_t load_base) {
     if (g_cache_root.empty()) g_cache_root = executable.parent_path() / "c-corpus";
     const fs::path cache = g_cache_root / "main";
-    const std::string identity = "executable " + executable_sha256 + " base " + hex(load_base, 8) +
-        (kCompact ? " compact" : " full") + " translator " PORTABLEKIT_TRANSLATOR_ID;
+    const std::string identity = main_identity(executable_sha256, load_base);
     return install(runtime, cache, identity, [&] {
         std::error_code ignored;
         fs::create_directories(g_cache_root, ignored);

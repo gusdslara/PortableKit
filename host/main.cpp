@@ -468,7 +468,25 @@ int main(int argc, char **argv) {
         // this device, once, into a sealed cache (host/c_corpus_prepare.hpp).
         if (runtime.function_count() == 0u && known_executable && std::getenv("PSPRECOMP_NO_AOT") == nullptr &&
             std::getenv("PORTABLEKIT_NO_C_CORPUS") == nullptr)
-            (void)portablekit::c_corpus::install_main_corpus(runtime, executable, sha256, load_base);
+        {
+            // The first start translates and compiles the game: minutes on a
+            // phone. Show it on the setup screens when there are any.
+            std::unique_ptr<portablekit::install::InstallerUi> ui;
+            if (!portablekit::c_corpus::main_corpus_ready(executable, sha256, load_base))
+                ui = portablekit::install::make_installer_ui();
+            if (ui) {
+                portablekit::install::InstallerUi *screen = ui.get();
+                portablekit::c_corpus::set_progress_sink([screen](const portablekit::c_corpus::Progress &step) {
+                    screen->progress(step.what, step.done, step.total);
+                });
+                ui->run_task("Preparing the game (first start only)", [&] {
+                    (void)portablekit::c_corpus::install_main_corpus(runtime, executable, sha256, load_base);
+                });
+                portablekit::c_corpus::set_progress_sink({});
+            } else {
+                (void)portablekit::c_corpus::install_main_corpus(runtime, executable, sha256, load_base);
+            }
+        }
 #endif
         portablekit::install_system(runtime, elf, paths);
 

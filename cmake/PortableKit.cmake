@@ -274,6 +274,11 @@ function(portablekit_add_game target)
     file(GLOB generated CONFIGURE_DEPENDS "${GAME_PROFILE_DIR}/generated/*.cpp")
     if(GAME_NO_CORPUS)
         set(generated)
+    elseif(PORTABLEKIT_C_CORPUS)
+        # The player's device makes the code (host/c_corpus_prepare.hpp): never
+        # link a corpus generated here, even if the checkout holds one.
+        message(STATUS "${target}: no recompiled code linked; it is compiled on the player's device")
+        set(generated "${PORTABLEKIT_ROOT}/host/generated_stub.cpp")
     elseif(generated)
         list(LENGTH generated generated_count)
         message(STATUS "${target}: ${generated_count} generated AOT units")
@@ -400,6 +405,7 @@ function(portablekit_add_game target)
             "${PORTABLEKIT_ROOT}/host/platform/android_documents.cpp"
             "${PORTABLEKIT_ROOT}/host/platform/android_performance.cpp")
         target_compile_definitions(${target} PRIVATE PORTABLEKIT_ANDROID_APP=1)
+        target_link_libraries(${target} PRIVATE log)
         set_target_properties(${target} PROPERTIES
             OUTPUT_NAME main
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -600,6 +606,9 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
     # the executable.
     set(PORTABLEKIT_OVERLAY_DIR "${CMAKE_BINARY_DIR}/bin/overlays")
     file(GLOB overlay_metadata CONFIGURE_DEPENDS "${GAME_PROFILE_DIR}/overlays/*/meta.txt")
+    if(PORTABLEKIT_C_CORPUS)
+        set(overlay_metadata) # compiled on the device too
+    endif()
     foreach(meta IN LISTS overlay_metadata)
         _portablekit_add_overlay("${target}" "${meta}" "${PORTABLEKIT_OVERLAY_DIR}")
     endforeach()

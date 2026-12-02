@@ -37,6 +37,10 @@ void set_cache_root(const std::filesystem::path &root);
 
 void set_progress_sink(ProgressSink sink);
 
+// Whether the main executable's corpus is already prepared (sealed).
+[[nodiscard]] bool main_corpus_ready(const std::filesystem::path &executable, const std::string &executable_sha256,
+                                     std::uint32_t load_base);
+
 // Prepares (when needed) and loads the main executable's corpus. Returns
 // false, with the reason on stderr, when it cannot: the game then runs under
 // the interpreter.
