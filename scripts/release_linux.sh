@@ -197,6 +197,9 @@ if [[ $make_tarball -eq 1 ]]; then
     fill "$kit_dir/packaging/linux/launcher.sh.in" > "$tree/$RELEASE_SLUG"
     chmod 755 "$tree/$RELEASE_SLUG"
     install -m 644 "$packaging/README.txt" "$tree/README.txt"
+    if [[ -n ${RELEASE_ICON:-} ]]; then
+        install -m 644 "$repo_dir/$RELEASE_ICON" "$tree/$app_id.png"
+    fi
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
         -C "$work/tarball" -cf - "$name" | gzip -n -9 > "$dist/$name.tar.gz"
     rm -rf "$work/tarball"

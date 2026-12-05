@@ -269,7 +269,7 @@ function(portablekit_add_game target)
     #                   --templates), built into one library beside them.
     #   ENGINE_REGISTRY and ENGINE_TEMPLATE_DIR select a main --elf-templates
     #                   registry and its pooled bodies in a shared library.
-    cmake_parse_arguments(GAME "EXTERNAL_KEYS;NO_CORPUS" "PROFILE_DIR;HOST_MAIN_NAME;TEMPLATE_DIR;ENGINE_REGISTRY;ENGINE_TEMPLATE_DIR" "SOURCES" ${ARGN})
+    cmake_parse_arguments(GAME "EXTERNAL_KEYS;NO_CORPUS" "PROFILE_DIR;HOST_MAIN_NAME;TEMPLATE_DIR;ENGINE_REGISTRY;ENGINE_TEMPLATE_DIR;WINDOW_ICON" "SOURCES" ${ARGN})
     if(NOT GAME_PROFILE_DIR)
         set(GAME_PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
@@ -449,6 +449,16 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
         message(STATUS "${target}: build label \"${PORTABLEKIT_BUILD_LABEL}\"")
     endif()
     if(PORTABLEKIT_RENDERER)
+        # Embed an optional port-owned PNG so installed and standalone windows share an icon.
+        set(window_icon_bytes "")
+        if(GAME_WINDOW_ICON AND NOT ANDROID)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GAME_WINDOW_ICON}")
+            file(READ "${GAME_WINDOW_ICON}" window_icon_hex HEX)
+            string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," window_icon_bytes "${window_icon_hex}")
+        endif()
+        configure_file("${PORTABLEKIT_ROOT}/host/gpu/window_icon.cpp.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/${target}_window_icon.cpp" @ONLY)
+        target_sources(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/${target}_window_icon.cpp")
         add_dependencies(${target} ${target}_shaders)
         # The sink opens its own SDL audio subsystem, so it only needs SDL to exist.
         target_compile_definitions(${target} PRIVATE

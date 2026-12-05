@@ -1,0 +1,15 @@
+#include <SDL3/SDL.h>
+
+namespace portablekit::gpu {
+void set_window_icon(SDL_Window *window) {
+    static constexpr unsigned char png[] = {@window_icon_bytes@ 0};
+    if constexpr (sizeof(png) > 1) {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        if (auto *surface = SDL_LoadPNG_IO(SDL_IOFromConstMem(png, sizeof(png) - 1), true)) {
+            SDL_SetWindowIcon(window, surface);
+            SDL_DestroySurface(surface);
+        }
+#endif
+    }
+}
+}

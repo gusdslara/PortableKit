@@ -59,6 +59,8 @@
 
 namespace portablekit::gpu {
 
+void set_window_icon(SDL_Window *window);
+
 std::string default_window_title() {
     std::string title = portablekit::game().app_name;
     if (*kBuildLabel != '\0') title += std::string(" (") + kBuildLabel + ")";
@@ -2282,6 +2284,8 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
         error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
         return false;
     }
+
+    set_window_icon(impl.window);
 
     std::uint32_t extension_count = 0u;
     const char *const *sdl_extensions = SDL_Vulkan_GetInstanceExtensions(&extension_count);
