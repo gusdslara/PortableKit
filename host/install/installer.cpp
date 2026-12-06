@@ -86,6 +86,7 @@ std::map<std::string, std::string> parse_sfo(const std::vector<std::uint8_t> &sf
 }
 
 struct Inspection {
+    const InstallEdition *edition{};
     ImageInfo info;
     std::vector<std::uint8_t> eboot_bin;
 };
@@ -125,7 +126,17 @@ Inspection inspect(const std::filesystem::path &path) {
     if (disc_id == sfo.end())
         throw InstallError("\"" + name + "\" has no disc id in PSP_GAME/PARAM.SFO, so it is not an image " + std::string(portablekit::game().project_name) + " "
                            "supports.");
-    if (disc_id->second != portablekit::game().disc_id) {
+    Inspection result;
+    const auto editions = portablekit::game().install_editions;
+    if (!editions.empty()) {
+        const auto edition = std::find_if(editions.begin(), editions.end(), [&](const InstallEdition &item) {
+            return disc_id->second == item.disc_id;
+        });
+        if (edition == editions.end())
+            throw InstallError("Disc " + disc_id->second + " is not a supported edition of " +
+                               portablekit::game().game_title + ".");
+        result.edition = &*edition;
+    } else if (disc_id->second != portablekit::game().disc_id) {
         const auto title = sfo.find("TITLE");
         std::string what = "\"" + name + "\" is ";
         what += title != sfo.end() && !title->second.empty() ? title->second + " (" + disc_id->second + ")"
@@ -146,13 +157,20 @@ Inspection inspect(const std::filesystem::path &path) {
     if (!eboot_entry || eboot_entry->directory)
         throw InstallError("\"" + name + "\" has the right disc id but no PSP_GAME/SYSDIR/EBOOT.BIN. The image is "
                            "incomplete or modified; make it again from your disc.");
-    Inspection result;
     result.eboot_bin = read_file(*iso, *eboot_entry);
     const std::string eboot_sha256 = psprecomp::sha256_bytes(result.eboot_bin);
     const bool plain = result.eboot_bin.size() > 4u && result.eboot_bin[0] == 0x7Fu && result.eboot_bin[1] == 'E' &&
                        result.eboot_bin[2] == 'L' && result.eboot_bin[3] == 'F';
     // The release, an edition of it (ProfileVariant), or a plain executable
     // the profile agrees to run without knowing it.
+    if (result.edition) {
+        if (eboot_sha256 != result.edition->encrypted_executable_sha256 &&
+            !(plain && eboot_sha256 == result.edition->executable_sha256))
+            throw InstallError("The executable does not match disc " + disc_id->second +
+                               ". Choose an unmodified image of this release.");
+        result.info.size_bytes = iso->size_bytes();
+        return result;
+    }
     const bool known = eboot_sha256 == portablekit::game().encrypted_executable_sha256 ||
                        portablekit::find_variant_by_encrypted(eboot_sha256) != nullptr ||
                        (plain && portablekit::is_known_executable(eboot_sha256));
@@ -211,7 +229,7 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
     const std::filesystem::path copied = data_dir / kCopiedImageFile;
     const std::filesystem::path copying = data_dir / (std::string(kCopiedImageFile) + ".part");
     const bool copy = storage == ImageStorage::Copy && !same_file(image, copied);
-    if (copy) {
+    if (copy && !same_file(image, copying)) {
         const std::uint64_t needed = space_needed_to_copy(inspection.info);
         std::error_code ec;
         const auto space = available_space(data_dir);
@@ -240,7 +258,7 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
     const std::vector<std::uint8_t> executable =
         prepare_executable(inspection.eboot_bin, [&](std::uint64_t done, std::uint64_t total) {
             progress(stage, done, total);
-        });
+        }, inspection.edition);
     const std::filesystem::path executable_path = data_dir / kExecutableFile;
     const std::filesystem::path executable_partial = data_dir / (std::string(kExecutableFile) + ".part");
     write_file(executable_partial, executable);
@@ -264,6 +282,12 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
 
 } // namespace
 
+std::string setup_game_title() {
+    const auto &profile = game();
+    if (!profile.install_editions.empty()) return profile.game_title;
+    return std::string(profile.game_title) + " (" + profile.disc_id_display + ")";
+}
+
 ImageInfo check_image(const std::filesystem::path &path) { return inspect(path).info; }
 
 void install(const std::filesystem::path &image, ImageStorage storage, const std::filesystem::path &data_dir,
@@ -286,8 +310,8 @@ void install(const std::filesystem::path &image, ImageStorage storage, const std
 #if defined(PORTABLEKIT_ANDROID_APP)
 bool is_document_uri(const std::filesystem::path &image) { return path_to_utf8(image).rfind("content://", 0) == 0; }
 
-std::filesystem::path copy_image_document(const std::string &uri, const std::filesystem::path &data_dir,
-                                          const ProgressFn &progress) {
+static void copy_document_to(const std::string &uri, const std::filesystem::path &target, const ProgressFn &progress) {
+    const auto data_dir = target.parent_path();
     const int fd = android::open_document(uri, "r");
     if (fd < 0) throw InstallError(std::string("Android would not let ") + portablekit::game().project_name +
                                      " read that file. Choose it again.");
@@ -302,11 +326,9 @@ std::filesystem::path copy_image_document(const std::string &uri, const std::fil
     }
     std::error_code ec;
     std::filesystem::create_directories(data_dir, ec);
-    const std::filesystem::path target = data_dir / kCopiedImageFile;
-    const std::filesystem::path partial = data_dir / (std::string(kCopiedImageFile) + ".part");
     const std::string stage = "Copying the disc image";
     try {
-        std::ofstream out(partial, std::ios::binary | std::ios::trunc);
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
         std::vector<char> buffer(4u << 20);
         std::uint64_t done = 0u;
         progress(stage, 0u, size);
@@ -326,10 +348,18 @@ std::filesystem::path copy_image_document(const std::string &uri, const std::fil
             throw InstallError("Writing the copy of the disc image failed. Check that the device has free space.");
     } catch (...) {
         ::close(fd);
-        std::filesystem::remove(partial, ec);
+        std::filesystem::remove(target, ec);
         throw;
     }
     ::close(fd);
+}
+
+std::filesystem::path copy_image_document(const std::string &uri, const std::filesystem::path &data_dir,
+                                          const ProgressFn &progress) {
+    const auto target = data_dir / kCopiedImageFile;
+    const auto partial = data_dir / (std::string(kCopiedImageFile) + ".part");
+    copy_document_to(uri, partial, progress);
+    std::error_code ec;
     std::filesystem::rename(partial, target, ec);
     if (ec) throw InstallError("Could not keep the copy of the disc image: " + ec.message() + ".");
     return target;
@@ -344,19 +374,29 @@ bool run_installer(InstallerUi &ui, const std::filesystem::path &data_dir) {
         for (;;) {
             auto image = ui.choose_image();
             if (!image) break;  // back to the introduction
+#if defined(PORTABLEKIT_ANDROID_APP)
+            struct StagedImage {
+                std::filesystem::path path;
+                ~StagedImage() {
+                    std::error_code ec;
+                    if (!path.empty()) std::filesystem::remove(path, ec);
+                }
+            } staged;
+#endif
             try {
 #if defined(PORTABLEKIT_ANDROID_APP)
-                // A document that reached here as it is (the SDL dialogs'
-                // picker returns one) is copied in first, as the setup
-                // screens do before they return it.
+                // Keep the installed disc until the replacement passes validation.
                 if (is_document_uri(*image)) {
                     const std::string uri = path_to_utf8(*image);
                     std::cout << "[setup] copying " << uri << std::endl;
+                    staged.path = data_dir / (std::string(kCopiedImageFile) + ".part");
                     ui.run_task("Copying the disc image", [&] {
-                        image = copy_image_document(uri, data_dir,
-                                                    [&ui](const std::string &stage, std::uint64_t done,
-                                                          std::uint64_t total) { ui.progress(stage, done, total); });
+                        copy_document_to(uri, staged.path, [&ui](const std::string &stage, std::uint64_t done,
+                                                                 std::uint64_t total) {
+                            ui.progress(stage, done, total);
+                        });
                     });
+                    image = staged.path;
                 }
 #endif
                 ImageInfo info;

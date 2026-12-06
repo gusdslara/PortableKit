@@ -65,8 +65,7 @@ public:
         // renderer failed), so these dialogs stand in for them.
         (void)data_dir;
         const std::string text = std::string(portablekit::game().project_name) + " needs your own copy of " +
-                                 portablekit::game().game_title + " (" + portablekit::game().disc_id_display +
-                                 ") as a disc image (.iso).\n\n"
+                                 portablekit::install::setup_game_title() + " as a disc image (.iso).\n\n"
                                  "Choose the image next, in Android's file picker. " +
                                  portablekit::game().project_name +
                                  " copies it into its own storage, checks it and prepares the game from it.";

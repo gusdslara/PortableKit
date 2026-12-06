@@ -39,6 +39,9 @@ struct ImageInfo {
     std::uint64_t size_bytes{};
 };
 
+// Title and, for single-release installers, the required disc id.
+[[nodiscard]] std::string setup_game_title();
+
 // Checks that path is an unmodified image of the supported release: the disc
 // id in PARAM.SFO and the hash of the encrypted executable. Throws
 // InstallError saying plainly what is wrong otherwise.

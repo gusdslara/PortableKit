@@ -382,6 +382,13 @@ int main(int argc, char **argv) {
             throw psprecomp::Error("Missing " + executable.string() + " (run scripts/prepare_game.sh)");
 
         const std::string sha256 = psprecomp::sha256_file(executable);
+#if defined(PORTABLEKIT_ANDROID_APP)
+        // Let the launcher dispatch a newly installed regional engine.
+        for (const auto &edition : portablekit::game().install_editions) {
+            if (sha256 == edition.executable_sha256 && sha256 != portablekit::game().executable_sha256)
+                return portablekit::install::restart(argv);
+        }
+#endif
         // Which edition this is decides which corpus may run it: code
         // generated from another executable must never run this one.
         const portablekit::ProfileVariant *variant = portablekit::find_variant(sha256);
