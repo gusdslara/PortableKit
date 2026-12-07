@@ -50,6 +50,15 @@ inline constexpr const char *kBuildVersion = "unversioned";
 
 #if defined(_WIN32)
 #include <process.h>
+#if !defined(PORTABLEKIT_HOST_MAIN_NAME)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#undef interface
+#include <memory>
+#endif
 #else
 #include <unistd.h>
 #endif
@@ -145,8 +154,19 @@ public:
 
 Options parse_options(int argc, char **argv) {
     Options options;
+#if defined(_WIN32) && !defined(PORTABLEKIT_HOST_MAIN_NAME)
+    // Explorer supplies UTF-16 paths. Narrow CRT arguments can already
+    // contain question marks when an ISO name is outside the system code page.
+    std::unique_ptr<wchar_t *, decltype(&LocalFree)> wide(
+        CommandLineToArgvW(GetCommandLineW(), &argc), &LocalFree);
+    if (!wide) throw UsageError("Cannot read the Windows command line");
+#endif
     for (int i = 1; i < argc; ++i) {
+#if defined(_WIN32) && !defined(PORTABLEKIT_HOST_MAIN_NAME)
+        const std::string arg = portablekit::install::path_to_utf8(wide.get()[i]);
+#else
         const std::string arg = argv[i];
+#endif
         if (arg == "--help" || arg == "-h") throw UsageError("");
         if (arg == "--install") options.install = true;
         else if (arg == "--regional-engine") options.regional_engine = true;
@@ -512,9 +532,9 @@ int main(int argc, char **argv) {
         portablekit::install_system(runtime, elf, paths);
 
         std::cout << portablekit::game().app_name << " PSP bootstrap\n"
-                  << "Executable: " << executable.string() << "\n"
+                  << "Executable: " << portablekit::install::path_to_utf8(executable) << "\n"
                   << "SHA-256:    " << sha256 << "\n"
-                  << "Disc image: " << (paths.disc_image.empty() ? "<none>" : paths.disc_image.string()) << "\n"
+                  << "Disc image: " << (paths.disc_image.empty() ? "<none>" : portablekit::install::path_to_utf8(paths.disc_image)) << "\n"
                   << "Entry:      " << psprecomp::hex32(elf.runtime_entry(load_base)) << "\n"
                   << "Functions:  " << runtime.function_count() << "\n";
         if (runtime.function_count() == 0u) {
