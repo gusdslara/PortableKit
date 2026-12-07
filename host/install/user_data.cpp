@@ -7,6 +7,11 @@
 
 #include <cstdio>
 #include <cstdlib>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <streambuf>
@@ -46,28 +51,77 @@ std::filesystem::path path_from_utf8(const std::string &text) {
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
 }
 
-std::filesystem::path user_data_directory() {
+std::filesystem::path game_package_directory() {
+    const auto dir = executable_directory();
+    if (dir.parent_path().filename() == "engines") {
+        for (const auto &edition : game().install_editions)
+            if (dir.filename() == edition.build_key) return dir.parent_path().parent_path();
+    }
+    return dir;
+}
+
+std::filesystem::path user_data_directory(const char *application) {
+    if (!application) application = game().data_application;
     if (const char *dir = portablekit::env("DATA_DIR"); dir != nullptr && *dir != '\0') return path_from_utf8(dir);
 #if !defined(PORTABLEKIT_ANDROID_APP)
     // Portable: a folder named "portable" beside the executable holds the
     // data, saves and settings instead of the user's data folder, so the
     // port can be moved or kept on a removable drive.
-    if (const std::filesystem::path beside = executable_directory(); !beside.empty()) {
+    if (const std::filesystem::path beside = game_package_directory(); !beside.empty()) {
         std::error_code ec;
         if (std::filesystem::is_directory(beside / kPortableFolder, ec)) return beside / kPortableFolder;
     }
 #endif
 #if defined(PORTABLEKIT_HAS_SDL)
-    char *pref = SDL_GetPrefPath(portablekit::game().data_organization, portablekit::game().data_application);
+    char *pref = SDL_GetPrefPath(portablekit::game().data_organization, application);
     if (pref == nullptr) throw psprecomp::Error(std::string("Cannot determine the user data directory: ") + SDL_GetError());
     std::filesystem::path result = path_from_utf8(pref);
     SDL_free(pref);
     return result;
 #else
-    const auto dir = default_data_directory(portablekit::game().data_organization, portablekit::game().data_application);
+    const auto dir = default_data_directory(portablekit::game().data_organization, application);
     if (dir.empty()) throw psprecomp::Error(std::string("Cannot determine the user data directory; set ") + portablekit::env_name("DATA_DIR"));
     return dir;
 #endif
+}
+
+std::filesystem::path active_installation_directory() {
+    const auto editions = game().install_editions;
+    if (editions.empty()) return user_data_directory();
+    const auto primary = user_data_directory(editions.front().disc_id);
+    std::string selected;
+    std::ifstream(primary / "active-disc") >> selected;
+    for (const auto &edition : editions) {
+        if (selected == edition.disc_id) {
+            const auto directory = user_data_directory(edition.disc_id);
+            if (std::filesystem::is_regular_file(directory / kExecutableFile)) return directory;
+        }
+    }
+    // Existing single-region installations have no selection yet.
+    for (const auto &edition : editions) {
+        const auto dir = user_data_directory(edition.disc_id);
+        if (std::filesystem::is_regular_file(dir / kExecutableFile)) return dir;
+    }
+    return primary;
+}
+
+void remember_installation(const char *disc_id) {
+    if (!disc_id) return;
+    const auto primary = user_data_directory(game().install_editions.front().disc_id);
+    // Keep selection separate from player settings. Installs in different
+    // regional directories can finish concurrently.
+#if defined(_WIN32)
+    const auto pid = _getpid();
+#else
+    const auto pid = getpid();
+#endif
+    std::filesystem::create_directories(primary);
+    const auto pending = primary / ("active-disc." + std::to_string(pid) + ".part");
+    std::ofstream out(pending);
+    out << disc_id << '\n';
+    out.close();
+    if (!out) throw psprecomp::Error("Cannot save the active disc selection");
+    std::filesystem::rename(pending, primary / "active-disc");
 }
 
 std::filesystem::path default_data_directory(const char *organization, const char *application) {

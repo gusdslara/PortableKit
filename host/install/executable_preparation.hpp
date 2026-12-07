@@ -20,7 +20,8 @@ namespace portablekit::install {
 // that receives the bytes decrypted so far and the total.
 [[nodiscard]] std::vector<std::uint8_t>
 prepare_executable(std::span<const std::uint8_t> eboot_bin,
-                   const std::function<void(std::uint64_t done, std::uint64_t total)> &progress = {});
+                   const std::function<void(std::uint64_t done, std::uint64_t total)> &progress = {},
+                   const InstallEdition *edition = nullptr);
 
 // What an executable's "~PSP" tag selects: a 16-byte key for the newer header
 // layout, or, when `table` is not empty, the 0x90-byte table of the older one.

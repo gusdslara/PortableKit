@@ -65,14 +65,12 @@ public:
         // renderer failed), so these dialogs stand in for them.
         (void)data_dir;
         const std::string text = std::string(portablekit::game().project_name) + " needs your own copy of " +
-                                 portablekit::game().game_title + " (" + portablekit::game().disc_id_display +
-                                 ") as a disc image (.iso).\n\n"
+                                 portablekit::install::setup_game_title() + " as a disc image (.iso).\n\n"
                                  "Choose the image next, in Android's file picker. " +
                                  portablekit::game().project_name +
                                  " copies it into its own storage, checks it and prepares the game from it.";
 #else
-        std::string text = std::string(portablekit::game().project_name) + " needs your own copy of " + portablekit::game().game_title + " (" + portablekit::game().disc_id_display +
-                           ") as a disc image (.iso).\n\n"
+        std::string text = std::string(portablekit::game().project_name) + " needs your own copy of " + portablekit::install::setup_game_title() + " as a disc image (.iso).\n\n"
                            "Choose the image next. " + std::string(portablekit::game().project_name) + " checks it, prepares the game's executable from it and "
                            "copies it into its data folder, so the game keeps working if you move or delete the "
                            "original. You can also choose to use the image where it is.\n\n"
@@ -145,7 +143,7 @@ public:
 #endif
         const std::uint64_t tenths = (info.size_bytes + 50'000'000u) / 100'000'000u;
         const std::string size = std::to_string(tenths / 10u) + "." + std::to_string(tenths % 10u) + " GB";
-        const std::string text = "The image is " + std::string(portablekit::game().game_title) + " (" + portablekit::game().disc_id_display +
+        const std::string text = "The image is " + std::string(portablekit::game().game_title) + " (" + (info.edition_disc_id ? info.edition_disc_id : portablekit::game().disc_id_display) +
                                  ") and passed its checks.\n\n"
                                  "Copy it into " + std::string(portablekit::game().project_name) + "'s data folder (recommended, " +
                                  size +

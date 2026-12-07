@@ -28,7 +28,14 @@ inline constexpr const char *kPortableFolder = "portable";
 // the profile gives (data_organization, data_application)
 // (or the same location computed by hand in a build without SDL). SDL creates
 // the directory if it does not exist yet.
-[[nodiscard]] std::filesystem::path user_data_directory();
+[[nodiscard]] std::filesystem::path user_data_directory(const char *application = nullptr);
+// Top level of a desktop bundle, including when running a regional engine.
+[[nodiscard]] std::filesystem::path game_package_directory();
+
+// Last successfully installed region, with discovery of pre-bundle installations.
+[[nodiscard]] std::filesystem::path active_installation_directory();
+void remember_installation(const char *disc_id);
+
 // Where a port with these data_organization and data_application names keeps
 // its data unless told otherwise, without creating it; empty when unknown.
 [[nodiscard]] std::filesystem::path default_data_directory(const char *organization, const char *application);

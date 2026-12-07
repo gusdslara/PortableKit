@@ -166,6 +166,14 @@ struct MovieAudioSyncPoint {
     std::int64_t audio_pts, video_pts; // relative to each stream's start, in PSMF 90 kHz ticks
 };
 
+// Regional engines in a package share disc layout and key material.
+struct InstallEdition {
+    const char *disc_id;
+    const char *encrypted_executable_sha256;
+    const char *executable_sha256;
+    const char *build_key; // Package subdirectory and sibling development build.
+};
+
 struct GameProfile {
     // --- What the port is called -------------------------------------------
     const char *app_name;          // the executable: "MHP3rdNative"
@@ -193,6 +201,7 @@ struct GameProfile {
     // the recompiled code was generated from. The installer checks both.
     const char *encrypted_executable_sha256;
     const char *executable_sha256;
+    std::span<const InstallEdition> install_editions = {};
     // The "~PSP" header's tag at offset 0xD0 and the key it selects. The
     // framework knows the header layout; only the key is per-release.
     std::uint32_t decryption_tag;

@@ -37,7 +37,10 @@ enum class ImageStorage {
 
 struct ImageInfo {
     std::uint64_t size_bytes{};
+    const char *edition_disc_id{}; // Validated regional installation, if this port bundles several.
 };
+
+std::string setup_game_title();
 
 // Checks that path is an unmodified image of the supported release: the disc
 // id in PARAM.SFO and the hash of the encrypted executable. Throws
@@ -58,7 +61,7 @@ using ProgressFn = std::function<void(const std::string &stage, std::uint64_t do
 // passed its checks; files are written under temporary names and renamed at
 // the end. Throws InstallError.
 void install(const std::filesystem::path &image, ImageStorage storage, const std::filesystem::path &data_dir,
-             const ProgressFn &progress);
+             const ProgressFn &progress, const char *expected_disc_id = nullptr);
 
 #if defined(PORTABLEKIT_ANDROID_APP)
 // Android: whether an image the player chose is a content:// document (from

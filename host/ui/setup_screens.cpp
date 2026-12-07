@@ -109,8 +109,7 @@ bool SetupScreens::introduce(const fs::path &data_dir) {
             begin_panel("##welcome", std::string("Welcome to ") + portablekit::game().project_name, kSubtitle, false);
             begin_content();
             ImGui::Dummy({0.0f, font() * 0.3f});
-            paragraph(std::string("Choose your .iso of ") + portablekit::game().game_title + " (" +
-                      portablekit::game().disc_id_display + ").");
+            paragraph(std::string("Choose your .iso of ") + portablekit::install::setup_game_title() + ".");
             ImGui::Dummy({0.0f, font() * 0.6f});
             answer = button_pair("Choose disc image", "Quit", first);
             first = false;
@@ -172,8 +171,7 @@ std::optional<fs::path> SetupScreens::choose_image() {
             }
             begin_panel("##browser", std::string("Welcome to ") + portablekit::game().project_name, kSubtitle, false);
             begin_content();
-            layer.set_description(std::string("Choose or drop your .iso of ") + portablekit::game().game_title + " (" +
-                                  portablekit::game().disc_id_display + ").");
+            layer.set_description(std::string("Choose or drop your .iso of ") + portablekit::install::setup_game_title() + ".");
             const FileBrowser::Result result = browser.frame(back || pad_back);
             begin_footer();
             if (layer.input_device() == InputDevice::Gamepad)
@@ -218,7 +216,8 @@ std::optional<install::ImageStorage> SetupScreens::choose_storage([[maybe_unused
             if (ImGui::IsKeyPressed(cancel, false)) return false;
             begin_panel("##storage", "Disc image found", kSubtitle, false);
             begin_content();
-            paragraph(std::string(portablekit::game().game_title) + " (" + portablekit::game().disc_id_display + ") verified.",
+            paragraph(std::string(portablekit::game().game_title) + " (" +
+                      (info.edition_disc_id ? info.edition_disc_id : portablekit::game().disc_id_display) + ") verified.",
                       colors::kGood);
             ImGui::Dummy({0.0f, font() * 0.6f});
 

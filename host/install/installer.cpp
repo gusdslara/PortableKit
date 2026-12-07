@@ -86,11 +86,12 @@ std::map<std::string, std::string> parse_sfo(const std::vector<std::uint8_t> &sf
 }
 
 struct Inspection {
+    const InstallEdition *edition{};
     ImageInfo info;
     std::vector<std::uint8_t> eboot_bin;
 };
 
-Inspection inspect(const std::filesystem::path &path) {
+Inspection inspect(const std::filesystem::path &path, const char *expected_disc_id = nullptr) {
     const std::string name = display_name(path);
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec))
@@ -125,7 +126,19 @@ Inspection inspect(const std::filesystem::path &path) {
     if (disc_id == sfo.end())
         throw InstallError("\"" + name + "\" has no disc id in PSP_GAME/PARAM.SFO, so it is not an image " + std::string(portablekit::game().project_name) + " "
                            "supports.");
-    if (disc_id->second != portablekit::game().disc_id) {
+    if (expected_disc_id && disc_id->second != expected_disc_id)
+        throw InstallError("The selected disc changed during setup. Choose the image again.");
+    Inspection result;
+    const auto editions = portablekit::game().install_editions;
+    if (!editions.empty()) {
+        const auto edition = std::find_if(editions.begin(), editions.end(), [&](const InstallEdition &item) {
+            return disc_id->second == item.disc_id;
+        });
+        if (edition == editions.end())
+            throw InstallError("Disc " + disc_id->second + " is not a supported edition of " +
+                               portablekit::game().game_title + ".");
+        result.edition = &*edition;
+    } else if (disc_id->second != portablekit::game().disc_id) {
         const auto title = sfo.find("TITLE");
         std::string what = "\"" + name + "\" is ";
         what += title != sfo.end() && !title->second.empty() ? title->second + " (" + disc_id->second + ")"
@@ -146,13 +159,21 @@ Inspection inspect(const std::filesystem::path &path) {
     if (!eboot_entry || eboot_entry->directory)
         throw InstallError("\"" + name + "\" has the right disc id but no PSP_GAME/SYSDIR/EBOOT.BIN. The image is "
                            "incomplete or modified; make it again from your disc.");
-    Inspection result;
     result.eboot_bin = read_file(*iso, *eboot_entry);
     const std::string eboot_sha256 = psprecomp::sha256_bytes(result.eboot_bin);
     const bool plain = result.eboot_bin.size() > 4u && result.eboot_bin[0] == 0x7Fu && result.eboot_bin[1] == 'E' &&
                        result.eboot_bin[2] == 'L' && result.eboot_bin[3] == 'F';
     // The release, an edition of it (ProfileVariant), or a plain executable
     // the profile agrees to run without knowing it.
+    if (result.edition) {
+        if (eboot_sha256 != result.edition->encrypted_executable_sha256 &&
+            !(plain && eboot_sha256 == result.edition->executable_sha256))
+            throw InstallError("The executable does not match disc " + disc_id->second +
+                               ". Choose an unmodified image of this release.");
+        result.info.edition_disc_id = result.edition->disc_id;
+        result.info.size_bytes = iso->size_bytes();
+        return result;
+    }
     const bool known = eboot_sha256 == portablekit::game().encrypted_executable_sha256 ||
                        portablekit::find_variant_by_encrypted(eboot_sha256) != nullptr ||
                        (plain && portablekit::is_known_executable(eboot_sha256));
@@ -204,8 +225,8 @@ bool same_file(const std::filesystem::path &a, const std::filesystem::path &b) {
 }
 
 void install_checked(const std::filesystem::path &image, ImageStorage storage, const std::filesystem::path &data_dir,
-                     const ProgressFn &progress) {
-    Inspection inspection = inspect(image);
+                     const ProgressFn &progress, const char *expected_disc_id) {
+    Inspection inspection = inspect(image, expected_disc_id);
     std::filesystem::create_directories(data_dir);
 
     const std::filesystem::path copied = data_dir / kCopiedImageFile;
@@ -227,7 +248,7 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
         }
         // Prepare from the copy, which also checks that it reads back intact.
         try {
-            inspection = inspect(copying);
+            inspection = inspect(copying, inspection.info.edition_disc_id);
         } catch (const InstallError &) {
             std::filesystem::remove(copying, ec);
             throw InstallError("The copy of the disc image does not match the original. Check the disk and try "
@@ -240,7 +261,7 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
     const std::vector<std::uint8_t> executable =
         prepare_executable(inspection.eboot_bin, [&](std::uint64_t done, std::uint64_t total) {
             progress(stage, done, total);
-        });
+        }, inspection.edition);
     const std::filesystem::path executable_path = data_dir / kExecutableFile;
     const std::filesystem::path executable_partial = data_dir / (std::string(kExecutableFile) + ".part");
     write_file(executable_partial, executable);
@@ -264,12 +285,18 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
 
 } // namespace
 
+std::string setup_game_title() {
+    const auto &profile = game();
+    if (!profile.install_editions.empty()) return profile.game_title;
+    return std::string(profile.game_title) + " (" + profile.disc_id_display + ")";
+}
+
 ImageInfo check_image(const std::filesystem::path &path) { return inspect(path).info; }
 
 void install(const std::filesystem::path &image, ImageStorage storage, const std::filesystem::path &data_dir,
-             const ProgressFn &progress) {
+             const ProgressFn &progress, const char *expected_disc_id) {
     try {
-        install_checked(image, storage, data_dir, progress);
+        install_checked(image, storage, data_dir, progress, expected_disc_id);
     } catch (const InstallError &) {
         throw;
     } catch (const InstallCancelled &) {
@@ -361,15 +388,17 @@ bool run_installer(InstallerUi &ui, const std::filesystem::path &data_dir) {
 #endif
                 ImageInfo info;
                 ui.run_task("Checking the disc image", [&] { info = check_image(*image); });
-                const auto storage = ui.choose_storage(*image, info, data_dir);
+                const auto destination = info.edition_disc_id ? user_data_directory(info.edition_disc_id) : data_dir;
+                const auto storage = ui.choose_storage(*image, info, destination);
                 if (!storage) continue;  // choose another image
                 ui.run_task("Setting up", [&] {
-                    install(*image, *storage, data_dir,
+                    install(*image, *storage, destination,
                             [&ui](const std::string &stage, std::uint64_t done, std::uint64_t total) {
                                 ui.progress(stage, done, total);
-                            });
+                            }, info.edition_disc_id);
                 });
-                ui.finished(data_dir);
+                remember_installation(info.edition_disc_id);
+                ui.finished(destination);
                 return true;
             } catch (const InstallCancelled &) {
                 std::cerr << "Setup: cancelled\n";

@@ -46,6 +46,13 @@ inline constexpr const char *kBuildVersion = "unversioned";
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #if defined(__linux__)
 #include <sys/resource.h>
@@ -109,10 +116,11 @@ std::uint64_t configured_max_dispatches() {
 
 std::string usage() {
     const std::string app = portablekit::game().app_name;
-    return "usage: " + app + " [game_dir]\n"
+    return "usage: " + app + " [game_dir | image.iso]\n"
            "       " + app + " --install [image.iso [--in-place]]\n"
            "       " + app + " --adhoc-server [port]\n"
            "       " + app + " --version\n"
+           "  image.iso       validate the disc, use it in place, then play\n"
            "  game_dir        play from a directory holding EBOOT.ELF, disc.iso and ms0/\n"
            "  --install       run the setup again on screen, then play\n"
            "  --install image set up from image.iso without the setup screens, then exit\n"
@@ -127,6 +135,7 @@ struct Options {
     bool install = false;
     std::optional<std::filesystem::path> install_image;
     bool in_place = false;
+    bool regional_engine = false;
 };
 
 class UsageError final : public std::runtime_error {
@@ -140,10 +149,11 @@ Options parse_options(int argc, char **argv) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") throw UsageError("");
         if (arg == "--install") options.install = true;
+        else if (arg == "--regional-engine") options.regional_engine = true;
         else if (arg == "--in-place") options.in_place = true;
         else if (!arg.empty() && arg[0] == '-') throw UsageError("unknown option " + arg);
         else if (options.install && !options.install_image) options.install_image = portablekit::install::path_from_utf8(arg);
-        else if (!options.install && !options.game_dir) options.game_dir = std::filesystem::path(arg);
+        else if (!options.install && !options.game_dir) options.game_dir = portablekit::install::path_from_utf8(arg);
         else throw UsageError("unexpected argument " + arg);
     }
     if (options.in_place && !options.install_image) throw UsageError("--in-place needs --install image.iso");
@@ -211,13 +221,19 @@ std::filesystem::path installed_memory_stick(const std::filesystem::path &data_d
 std::optional<GameFiles> locate_game(const Options &options) {
     namespace install = portablekit::install;
     if (options.game_dir) return files_in_game_directory(*options.game_dir);
-    if (const char *dir = portablekit::env("GAME_DIR"); dir != nullptr && *dir != '\0')
-        return files_in_game_directory(dir);
+    if (!options.install && !options.install_image) {
+#if defined(_WIN32)
+        const auto key = std::filesystem::path(portablekit::env_name("GAME_DIR")).wstring();
+        if (const wchar_t *dir = _wgetenv(key.c_str()); dir && *dir) return files_in_game_directory(dir);
+#else
+        if (const char *dir = portablekit::env("GAME_DIR"); dir && *dir) return files_in_game_directory(dir);
+#endif
+    }
 
     const std::filesystem::path checkout_game_dir = checkout_game_directory();
-    const std::filesystem::path data_dir = install::user_data_directory();
     bool run_setup = options.install;
     for (;;) {
+        const auto data_dir = options.regional_engine ? install::user_data_directory() : install::active_installation_directory();
         if (!run_setup) {
             if (const auto installed = install::find_installation(data_dir)) {
                 std::error_code ec;
@@ -250,8 +266,7 @@ std::optional<GameFiles> locate_game(const Options &options) {
         if (!ui) {
             std::cerr << "No game data found in " << install::path_to_utf8(data_dir)
                       << (checkout_game_dir.empty() ? std::string() : " or " + checkout_game_dir.string()) << ".\n"
-                      << "Set up from your disc image of " << portablekit::game().game_title << " (" << portablekit::game().disc_id_display
-                      << ") with:\n  " << portablekit::game().app_name << " --install /path/to/image.iso\n";
+                      << "Set up from your disc image of " << install::setup_game_title() << " with:\n  " << portablekit::game().app_name << " --install /path/to/image.iso\n";
             return std::nullopt;
         }
         if (!install::run_installer(*ui, data_dir)) return std::nullopt;
@@ -261,17 +276,65 @@ std::optional<GameFiles> locate_game(const Options &options) {
 
 int install_from_command_line(const Options &options) {
     namespace install = portablekit::install;
-    const std::filesystem::path data_dir = install::user_data_directory();
     try {
+        const auto info = install::check_image(*options.install_image);
+        const auto data_dir = install::user_data_directory(info.edition_disc_id);
         install::install(*options.install_image,
                          options.in_place ? install::ImageStorage::InPlace : install::ImageStorage::Copy, data_dir,
-                         install::print_progress);
+                         install::print_progress, info.edition_disc_id);
+        install::remember_installation(info.edition_disc_id);
+        std::cout << "Game data is ready in " << install::path_to_utf8(data_dir) << ". Start "
+                  << portablekit::game().app_name << " to play.\n";
     } catch (const install::InstallError &e) {
         std::cerr << "Setup failed: " << e.what() << "\n";
         return 1;
     }
-    std::cout << "Game data is ready in " << install::path_to_utf8(data_dir) << ". Start " << portablekit::game().app_name << " to play.\n";
     return 0;
+}
+
+// A region has its own native code and address-specific hooks. Transfer to
+// its bundled host before registering either in this process.
+int run_regional_engine(const portablekit::InstallEdition &edition, const GameFiles &files) {
+    namespace fs = std::filesystem;
+    namespace install = portablekit::install;
+    const fs::path directory = portablekit::executable_directory();
+    fs::path name = portablekit::game().app_name;
+#if defined(_WIN32)
+    name += ".exe";
+#endif
+    fs::path root = install::game_package_directory();
+    fs::path program = root / name;
+    if (&edition != &portablekit::game().install_editions.front())
+        program = root / "engines" / edition.build_key / name;
+#if defined(PORTABLEKIT_DEFAULT_GAME_DIR)
+    // Developer builds keep each engine and its modules in <edition>/bin.
+    if (directory == root && (!fs::is_regular_file(program) || program == portablekit::executable_path()))
+        program = directory.parent_path().parent_path() / edition.build_key / "bin" / name;
+#endif
+    if (!fs::is_regular_file(program))
+        throw psprecomp::Error("Missing regional engine " + install::path_to_utf8(program) +
+                               ". Extract the complete game package.");
+    // Raw game directories have no installer settings to rediscover.
+    const auto installed = install::find_installation(install::user_data_directory(edition.disc_id));
+    const bool raw = !installed || installed->executable != files.executable || installed->disc_image != files.disc_image;
+    const auto key = portablekit::env_name("GAME_DIR");
+    const auto dir = raw ? fs::absolute(files.executable).parent_path() : fs::path{};
+#if defined(_WIN32)
+    if (_wputenv_s(fs::path(key).c_str(), dir.c_str()) != 0)
+#else
+    if ((raw ? setenv(key.c_str(), dir.c_str(), 1) : unsetenv(key.c_str())) != 0)
+#endif
+        throw psprecomp::Error("Cannot pass the game directory to the regional engine");
+    std::cout.flush();
+    std::cerr.flush();
+#if defined(_WIN32)
+    // Only argv[0] needs quoting. Game paths travel as wide environment values.
+    const std::wstring quoted = L"\"" + program.wstring() + L"\"";
+    _wexecl(program.c_str(), quoted.c_str(), L"--regional-engine", static_cast<wchar_t *>(nullptr));
+#else
+    execl(program.c_str(), program.c_str(), "--regional-engine", static_cast<char *>(nullptr));
+#endif
+    throw psprecomp::Error("Could not start regional engine " + install::path_to_utf8(program));
 }
 
 std::atomic<bool> stop_server{false};
@@ -349,6 +412,12 @@ int main(int argc, char **argv) {
             std::cout << portablekit::game().app_name << ' ' << portablekit::kBuildVersion << '\n';
             return 0;
         }
+        if (argc == 2 && std::string(argv[1]) == "--supported-discs" && !portablekit::game().install_editions.empty()) {
+            std::cout << portablekit::game().disc_id << '\n';
+            for (const auto &edition : portablekit::game().install_editions)
+                std::cout << edition.disc_id << " " << edition.executable_sha256 << '\n';
+            return 0;
+        }
         Options options;
         try {
             options = parse_options(argc, argv);
@@ -361,6 +430,12 @@ int main(int argc, char **argv) {
             return 2;
         }
         if (options.install_image) return install_from_command_line(options);
+        if (!portablekit::game().install_editions.empty() && options.game_dir &&
+            std::filesystem::is_regular_file(*options.game_dir)) {
+            options.install_image = std::exchange(options.game_dir, std::nullopt);
+            options.in_place = true;
+            if (install_from_command_line(options) != 0) return 1;
+        }
 #if defined(PORTABLEKIT_ANDROID_APP)
         {
             // "Set up game data again" from the menu, left for this start.
@@ -382,6 +457,14 @@ int main(int argc, char **argv) {
             throw psprecomp::Error("Missing " + executable.string() + " (run scripts/prepare_game.sh)");
 
         const std::string sha256 = psprecomp::sha256_file(executable);
+        const auto editions = portablekit::game().install_editions;
+        if (!editions.empty() && sha256 != portablekit::game().executable_sha256) {
+            for (const auto &edition : editions) {
+                if (sha256 == edition.executable_sha256 && !options.regional_engine)
+                    return run_regional_engine(edition, *files);
+            }
+            throw psprecomp::Error("The installed executable does not match this engine. Run setup again.");
+        }
         // Which edition this is decides which corpus may run it: code
         // generated from another executable must never run this one.
         const portablekit::ProfileVariant *variant = portablekit::find_variant(sha256);
