@@ -73,7 +73,6 @@ public:
 private:
     // A file dropped onto the welcome screen skips the browser.
     std::optional<fs::path> dropped_;
-    fs::path data_dir_;
     bool quit_ = false;  // asked for in the file browser
 
     // Progress, written by the worker thread in progress().
@@ -85,8 +84,7 @@ private:
     std::atomic<bool> cancel_{false};
 };
 
-bool SetupScreens::introduce(const fs::path &data_dir) {
-    data_dir_ = data_dir;
+bool SetupScreens::introduce(const fs::path &) {
 #if !defined(PORTABLEKIT_ANDROID_APP)
     // The file browser is the first screen; it says what to choose.
     return !quit_;
@@ -124,28 +122,8 @@ bool SetupScreens::introduce(const fs::path &data_dir) {
 
 #if defined(PORTABLEKIT_ANDROID_APP)
 std::optional<fs::path> SetupScreens::choose_image() {
-    for (;;) {
-        const std::optional<std::string> uri = android::pick_document();
-        if (!uri) return std::nullopt;
-        std::cout << "[setup] picked " << *uri << std::endl;
-        // The picked image is a content:// document, readable only through a
-        // file descriptor, so it is copied into the data folder, with
-        // progress, before it is checked. It cannot be used where it is.
-        try {
-            fs::path copied;
-            run_task("Copying the disc image", [&] {
-                copied = install::copy_image_document(*uri, data_dir_,
-                                                      [this](const std::string &stage, std::uint64_t done,
-                                                             std::uint64_t total) { progress(stage, done, total); });
-            });
-            return copied;
-        } catch (const install::InstallCancelled &) {
-            return std::nullopt;
-        } catch (const install::InstallError &e) {
-            std::cerr << "Setup: " << e.what() << "\n";
-            if (!offer_retry(e.what())) return std::nullopt;
-        }
-    }
+    if (const auto uri = android::pick_document()) return install::path_from_utf8(*uri);
+    return std::nullopt;
 }
 #else
 std::optional<fs::path> SetupScreens::choose_image() {
@@ -197,7 +175,7 @@ std::optional<install::ImageStorage> SetupScreens::choose_storage([[maybe_unused
                                                                   const install::ImageInfo &info,
                                                                   const fs::path &data_dir) {
 #if defined(PORTABLEKIT_ANDROID_APP)
-    // Already copied into the data folder by choose_image().
+    // The document is staged for installation in app storage.
     (void)image;
     (void)info;
     (void)data_dir;

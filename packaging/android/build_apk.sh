@@ -15,6 +15,9 @@
 #   GAME_REPO the checkout `git describe` names the version after (default:
 #             the one GAME_RES is in)
 #
+# GAME_NATIVE_DIR optionally supplies additional game-owned lib*.so libraries.
+# They share the normal stripping and Android import checks.
+#
 # FONT_DIR may name a directory holding NotoSansCJKjp-Regular.otf and
 # NotoSansCJK-LICENSE.txt, the fallback font and licence a Linux release
 # fetches (packaging/linux/sources.sh pins both); they go into the APK's
@@ -106,6 +109,12 @@ shopt -s nullglob
 overlays=("$build_dir"/bin/overlays/libovl*.so)
 if [[ -n "$overlay_limit" ]]; then overlays=("${overlays[@]:0:$overlay_limit}"); fi
 if [[ ${#overlays[@]} -gt 0 ]]; then cp "${overlays[@]}" "$lib/"; fi
+if [[ -n "${GAME_NATIVE_DIR:-}" ]]; then
+    for extra in "$GAME_NATIVE_DIR"/lib*.so; do
+        [[ ! -e "$lib/${extra##*/}" ]] || { echo "Duplicate native library: ${extra##*/}" >&2; exit 1; }
+        cp "$extra" "$lib/"
+    done
+fi
 strip="$(ls -d "$ANDROID_NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip | head -1)"
 "$strip" --strip-unneeded "$lib"/*.so
 # Every function a packed library imports must be in Android $min_sdk's system

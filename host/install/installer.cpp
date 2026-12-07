@@ -232,7 +232,7 @@ void install_checked(const std::filesystem::path &image, ImageStorage storage, c
     const std::filesystem::path copied = data_dir / kCopiedImageFile;
     const std::filesystem::path copying = data_dir / (std::string(kCopiedImageFile) + ".part");
     const bool copy = storage == ImageStorage::Copy && !same_file(image, copied);
-    if (copy) {
+    if (copy && !same_file(image, copying)) {
         const std::uint64_t needed = space_needed_to_copy(inspection.info);
         std::error_code ec;
         const auto space = available_space(data_dir);
@@ -313,8 +313,8 @@ void install(const std::filesystem::path &image, ImageStorage storage, const std
 #if defined(PORTABLEKIT_ANDROID_APP)
 bool is_document_uri(const std::filesystem::path &image) { return path_to_utf8(image).rfind("content://", 0) == 0; }
 
-std::filesystem::path copy_image_document(const std::string &uri, const std::filesystem::path &data_dir,
-                                          const ProgressFn &progress) {
+static void copy_document_to(const std::string &uri, const std::filesystem::path &target, const ProgressFn &progress) {
+    const auto data_dir = target.parent_path();
     const int fd = android::open_document(uri, "r");
     if (fd < 0) throw InstallError(std::string("Android would not let ") + portablekit::game().project_name +
                                      " read that file. Choose it again.");
@@ -329,11 +329,9 @@ std::filesystem::path copy_image_document(const std::string &uri, const std::fil
     }
     std::error_code ec;
     std::filesystem::create_directories(data_dir, ec);
-    const std::filesystem::path target = data_dir / kCopiedImageFile;
-    const std::filesystem::path partial = data_dir / (std::string(kCopiedImageFile) + ".part");
     const std::string stage = "Copying the disc image";
     try {
-        std::ofstream out(partial, std::ios::binary | std::ios::trunc);
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
         std::vector<char> buffer(4u << 20);
         std::uint64_t done = 0u;
         progress(stage, 0u, size);
@@ -353,10 +351,18 @@ std::filesystem::path copy_image_document(const std::string &uri, const std::fil
             throw InstallError("Writing the copy of the disc image failed. Check that the device has free space.");
     } catch (...) {
         ::close(fd);
-        std::filesystem::remove(partial, ec);
+        std::filesystem::remove(target, ec);
         throw;
     }
     ::close(fd);
+}
+
+std::filesystem::path copy_image_document(const std::string &uri, const std::filesystem::path &data_dir,
+                                          const ProgressFn &progress) {
+    const auto target = data_dir / kCopiedImageFile;
+    const auto partial = data_dir / (std::string(kCopiedImageFile) + ".part");
+    copy_document_to(uri, partial, progress);
+    std::error_code ec;
     std::filesystem::rename(partial, target, ec);
     if (ec) throw InstallError("Could not keep the copy of the disc image: " + ec.message() + ".");
     return target;
@@ -371,24 +377,38 @@ bool run_installer(InstallerUi &ui, const std::filesystem::path &data_dir) {
         for (;;) {
             auto image = ui.choose_image();
             if (!image) break;  // back to the introduction
+#if defined(PORTABLEKIT_ANDROID_APP)
+            struct StagedImage {
+                std::filesystem::path path;
+                ~StagedImage() {
+                    std::error_code ec;
+                    if (!path.empty()) std::filesystem::remove(path, ec);
+                }
+            } staged;
+#endif
             try {
 #if defined(PORTABLEKIT_ANDROID_APP)
-                // A document that reached here as it is (the SDL dialogs'
-                // picker returns one) is copied in first, as the setup
-                // screens do before they return it.
+                // Keep the installed disc until the replacement passes validation.
                 if (is_document_uri(*image)) {
                     const std::string uri = path_to_utf8(*image);
                     std::cout << "[setup] copying " << uri << std::endl;
+                    staged.path = data_dir / (std::string(kCopiedImageFile) + ".part");
                     ui.run_task("Copying the disc image", [&] {
-                        image = copy_image_document(uri, data_dir,
-                                                    [&ui](const std::string &stage, std::uint64_t done,
-                                                          std::uint64_t total) { ui.progress(stage, done, total); });
+                        copy_document_to(uri, staged.path, [&ui](const std::string &stage, std::uint64_t done,
+                                                                 std::uint64_t total) {
+                            ui.progress(stage, done, total);
+                        });
                     });
+                    image = staged.path;
                 }
 #endif
                 ImageInfo info;
                 ui.run_task("Checking the disc image", [&] { info = check_image(*image); });
+#if defined(PORTABLEKIT_ANDROID_APP)
+                const auto &destination = data_dir;
+#else
                 const auto destination = info.edition_disc_id ? user_data_directory(info.edition_disc_id) : data_dir;
+#endif
                 const auto storage = ui.choose_storage(*image, info, destination);
                 if (!storage) continue;  // choose another image
                 ui.run_task("Setting up", [&] {
@@ -397,7 +417,9 @@ bool run_installer(InstallerUi &ui, const std::filesystem::path &data_dir) {
                                 ui.progress(stage, done, total);
                             }, info.edition_disc_id);
                 });
+#if !defined(PORTABLEKIT_ANDROID_APP)
                 remember_installation(info.edition_disc_id);
+#endif
                 ui.finished(destination);
                 return true;
             } catch (const InstallCancelled &) {

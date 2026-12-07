@@ -253,7 +253,11 @@ std::optional<GameFiles> locate_game(const Options &options) {
     const std::filesystem::path checkout_game_dir = checkout_game_directory();
     bool run_setup = options.install;
     for (;;) {
+#if defined(PORTABLEKIT_ANDROID_APP)
+        const auto data_dir = install::user_data_directory();
+#else
         const auto data_dir = options.regional_engine ? install::user_data_directory() : install::active_installation_directory();
+#endif
         if (!run_setup) {
             if (const auto installed = install::find_installation(data_dir)) {
                 std::error_code ec;
@@ -481,7 +485,11 @@ int main(int argc, char **argv) {
         if (!editions.empty() && sha256 != portablekit::game().executable_sha256) {
             for (const auto &edition : editions) {
                 if (sha256 == edition.executable_sha256 && !options.regional_engine)
+#if defined(PORTABLEKIT_ANDROID_APP)
+                    return portablekit::install::restart(argv);
+#else
                     return run_regional_engine(edition, *files);
+#endif
             }
             throw psprecomp::Error("The installed executable does not match this engine. Run setup again.");
         }

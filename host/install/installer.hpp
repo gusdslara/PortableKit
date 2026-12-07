@@ -40,7 +40,8 @@ struct ImageInfo {
     const char *edition_disc_id{}; // Validated regional installation, if this port bundles several.
 };
 
-std::string setup_game_title();
+// Title and, for single-release installers, the required disc id.
+[[nodiscard]] std::string setup_game_title();
 
 // Checks that path is an unmodified image of the supported release: the disc
 // id in PARAM.SFO and the hash of the encrypted executable. Throws
