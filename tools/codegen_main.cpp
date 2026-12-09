@@ -19,7 +19,6 @@
 #include <iostream>
 #include <iomanip>
 #include <map>
-#include <regex>
 #include <string_view>
 #include <set>
 #include <sstream>
@@ -1515,35 +1514,93 @@ std::string lower_constant_gpr_writes(std::string text) {
     return text;
 }
 
+// The lowering passes below rewrite generated calls with literal scans
+// rather than std::regex, which took nearly all of a corpus's generation
+// time. Each pass makes exactly the matches its former pattern made.
+struct CallScan {
+    const std::string &text;
+    std::size_t at;
+    bool lit(std::string_view s) {
+        if (text.compare(at, s.size(), s) != 0) return false;
+        at += s.size();
+        return true;
+    }
+    template <class Accept> bool run(Accept accept, std::string_view &out) {
+        const std::size_t begin = at;
+        while (at < text.size() && accept(text[at])) ++at;
+        out = std::string_view(text).substr(begin, at - begin);
+        return at > begin;
+    }
+    bool digits(std::string_view &out) {
+        return run([](char c) { return c >= '0' && c <= '9'; }, out);
+    }
+    bool ident(std::string_view &out) {
+        return run([](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }, out);
+    }
+    // One character in [lo, hi].
+    bool range(char lo, char hi, std::string_view &out) {
+        if (at >= text.size() || text[at] < lo || text[at] > hi) return false;
+        out = std::string_view(text).substr(at++, 1u);
+        return true;
+    }
+    // [^stops]+
+    bool until(std::string_view stops, std::string_view &out) {
+        return run([stops](char c) { return stops.find(c) == std::string_view::npos; }, out);
+    }
+};
+
+// Replaces each match that starts at `needle`: `match` reads on from just
+// after the needle and returns false to leave that occurrence as it is.
+template <class Match> void rewrite_calls(std::string &text, std::string_view needle, Match match) {
+    std::size_t position = text.find(needle);
+    if (position == std::string::npos) return;
+    std::string result;
+    std::size_t copied = 0u;
+    bool changed = false;
+    std::string replacement;
+    for (; position != std::string::npos; position = text.find(needle, position)) {
+        CallScan scan{text, position + needle.size()};
+        replacement.clear();
+        if (!match(scan, replacement)) { ++position; continue; }
+        if (!changed) { result.reserve(text.size() + text.size() / 8u); changed = true; }
+        result.append(text, copied, position - copied);
+        result += replacement;
+        copied = position = scan.at;
+    }
+    if (!changed) return;
+    result.append(text, copied, std::string::npos);
+    text = std::move(result);
+}
+
+std::string &operator<<(std::string &out, std::string_view piece) { return out.append(piece); }
+
 std::string lower_aot_memory_accesses(std::string text) {
     // the outer generated-unit wrapper creates one AotFastView and
     // compile-time direct chains pass it by reference across unit boundaries.
     // Lower ordinary aligned byte/half/word accesses to that shared view.
-    static const std::regex access_pattern(
-        R"(rt\.memory\(\)\.aot_(load|store)(8|16|32)\()" );
-    return std::regex_replace(text, access_pattern, "aot_mem.aot_$1$2(");
+    rewrite_calls(text, "rt.memory().aot_", [](CallScan &s, std::string &out) {
+        const std::size_t begin = s.at;
+        if (!s.lit("load") && !s.lit("store")) return false;
+        if (!s.lit("8") && !s.lit("16") && !s.lit("32")) return false;
+        if (!s.lit("(")) return false;
+        out << "aot_mem.aot_" << std::string_view(s.text).substr(begin, s.at - begin);
+        return true;
+    });
+    return text;
 }
 
 std::string lower_constant_fpr_accesses(std::string text) {
     // All Allegrex FPR operands emitted by the decoder are architectural
     // constants in [0,31]. Avoid helper calls/bounds branches in enormous AOT
     // functions so MSVC can keep float lanes in registers across basic blocks.
-    const std::regex read_pattern(R"(ctx\.fpr_bits\(([0-9]+)\))");
-    std::smatch match;
-    std::string lowered;
-    lowered.reserve(text.size());
-    std::string::const_iterator begin = text.cbegin();
-    while (std::regex_search(begin, text.cend(), match, read_pattern)) {
-        lowered.append(begin, match[0].first);
-        const auto index = static_cast<std::uint32_t>(std::strtoul(match[1].str().c_str(), nullptr, 10));
-        if (index < 32u)
-            lowered += "std::bit_cast<std::uint32_t>(ctx.fpr[" + std::to_string(index) + "])";
-        else
-            lowered.append(match[0].first, match[0].second);
-        begin = match[0].second;
-    }
-    lowered.append(begin, text.cend());
-    text = std::move(lowered);
+    rewrite_calls(text, "ctx.fpr_bits(", [](CallScan &s, std::string &out) {
+        std::string_view digits;
+        if (!s.digits(digits) || !s.lit(")")) return false;
+        const auto index = static_cast<std::uint32_t>(std::strtoul(std::string(digits).c_str(), nullptr, 10));
+        if (index >= 32u) return false;
+        out << "std::bit_cast<std::uint32_t>(ctx.fpr[" << std::to_string(index) << "])";
+        return true;
+    });
 
     constexpr std::string_view needle = "ctx.set_fpr_bits(";
     std::size_t search = 0u;
@@ -1591,93 +1648,85 @@ std::string lower_constant_fpr_accesses(std::string text) {
 // scalar-vs-control selection and 1..4-lane loops disappear before MSVC sees the
 // giant translation units. Dynamic-size matrix helpers remain untouched.
 std::string lower_constant_vfpu_accesses(std::string text) {
-    // Most units use only a few of these helpers. A literal search avoids
-    // scanning the whole unit with every regex, including patterns absent
-    // from its instructions. Compile each pattern once for the whole corpus.
-    const auto replace = [&text](std::string_view needle, const std::regex &pattern, const char *replacement) {
-        if (text.find(needle) != std::string::npos)
-            text = std::regex_replace(text, pattern, replacement);
+    using sv = std::string_view;
+    // (vector, register, lanes[, prefix]); -> _ct<register, lanes[, prefix]>(vector);
+    const auto vector = [&text](sv name, bool prefix) {
+        rewrite_calls(text, std::string("ctx.").append(name).append("("), [&](CallScan &s, std::string &out) {
+            sv vec, reg, lanes, flag;
+            if (!s.ident(vec) || !s.lit(", ") || !s.digits(reg) || !s.lit("u, ") || !s.range('1', '4', lanes) ||
+                !s.lit("u")) return false;
+            if (prefix && (!s.lit(", ") || !s.range('0', '1', flag) || !s.lit("u"))) return false;
+            if (!s.lit(");")) return false;
+            out << "ctx." << name << "_ct<" << reg << "u, " << lanes << "u";
+            if (prefix) out << ", " << flag << "u";
+            out << ">(" << vec << ");";
+            return true;
+        });
     };
-    static const std::regex read_prefix(
-        R"(ctx\.read_vfpu_vector_with_source_prefix\(([A-Za-z0-9_]+), ([0-9]+)u, ([1-4])u, ([01])u\);)" );
-    replace("ctx.read_vfpu_vector_with_source_prefix(", read_prefix,
-        "ctx.read_vfpu_vector_with_source_prefix_ct<$2u, $3u, $4u>($1);");
+    vector("read_vfpu_vector_with_source_prefix", true);
+    vector("read_vfpu_vector", false);
+    vector("write_vfpu_vector_with_destination_prefix", false);
+    vector("write_vfpu_vector", false);
 
-    static const std::regex read_plain(
-        R"(ctx\.read_vfpu_vector\(([A-Za-z0-9_]+), ([0-9]+)u, ([1-4])u\);)" );
-    replace("ctx.read_vfpu_vector(", read_plain,
-        "ctx.read_vfpu_vector_ct<$2u, $3u>($1);");
-
-    static const std::regex write_prefix(
-        R"(ctx\.write_vfpu_vector_with_destination_prefix\(([A-Za-z0-9_]+), ([0-9]+)u, ([1-4])u\);)" );
-    replace("ctx.write_vfpu_vector_with_destination_prefix(", write_prefix,
-        "ctx.write_vfpu_vector_with_destination_prefix_ct<$2u, $3u>($1);");
-
-    static const std::regex write_plain(
-        R"(ctx\.write_vfpu_vector\(([A-Za-z0-9_]+), ([0-9]+)u, ([1-4])u\);)" );
-    replace("ctx.write_vfpu_vector(", write_plain,
-        "ctx.write_vfpu_vector_ct<$2u, $3u>($1);");
-
-    static const std::regex source_prefix_plain(
-        R"(ctx\.apply_vfpu_source_prefix\(([A-Za-z0-9_]+), ([1-4])u, ([01])u\);)" );
-    replace("ctx.apply_vfpu_source_prefix(", source_prefix_plain,
-        "ctx.apply_vfpu_source_prefix_ct<$2u, $3u>($1);");
-
-    static const std::regex fpu_to_word(
-        R"(ctx\.fpu_float_to_word\(([^,\n]+), ([0-3])u\))" );
-    replace("ctx.fpu_float_to_word(", fpu_to_word,
-        "ctx.fpu_float_to_word_ct<$2u>($1)");
-
-    static const std::regex vcmp(
-        R"(ctx\.execute_vfpu_vcmp\(([0-9]+)u, ([0-9]+)u, ([1-4])u, ([0-9]+)u\);)" );
-    replace("ctx.execute_vfpu_vcmp(", vcmp,
-        "ctx.execute_vfpu_vcmp_ct<$1u, $2u, $3u, $4u>();");
-
-    static const std::regex vcmov(
-        R"(ctx\.execute_vfpu_vcmov\(([0-9]+)u, ([0-9]+)u, ([1-4])u, ([0-7])u, (true|false)\);)" );
-    replace("ctx.execute_vfpu_vcmov(", vcmov,
-        "ctx.execute_vfpu_vcmov_ct<$1u, $2u, $3u, $4u, $5>();");
-
-    static const std::regex vdot(
-        R"(ctx\.execute_vfpu_vdot\(([0-9]+)u, ([0-9]+)u, ([0-9]+)u, ([1-4])u\);)" );
-    replace("ctx.execute_vfpu_vdot(", vdot,
-        "ctx.execute_vfpu_vdot_ct<$1u, $2u, $3u, $4u>();");
-
-    static const std::regex vscl(
-        R"(ctx\.execute_vfpu_vscl\(([0-9]+)u, ([0-9]+)u, ([0-9]+)u, ([1-4])u\);)" );
-    replace("ctx.execute_vfpu_vscl(", vscl,
-        "ctx.execute_vfpu_vscl_ct<$1u, $2u, $3u, $4u>();");
+    rewrite_calls(text, "ctx.apply_vfpu_source_prefix(", [](CallScan &s, std::string &out) {
+        sv vec, lanes, flag;
+        if (!s.ident(vec) || !s.lit(", ") || !s.range('1', '4', lanes) || !s.lit("u, ") ||
+            !s.range('0', '1', flag) || !s.lit("u);")) return false;
+        out << "ctx.apply_vfpu_source_prefix_ct<" << lanes << "u, " << flag << "u>(" << vec << ");";
+        return true;
+    });
+    rewrite_calls(text, "ctx.fpu_float_to_word(", [](CallScan &s, std::string &out) {
+        sv value, mode;
+        if (!s.until(",\n", value) || !s.lit(", ") || !s.range('0', '3', mode) || !s.lit("u)")) return false;
+        out << "ctx.fpu_float_to_word_ct<" << mode << "u>(" << value << ")";
+        return true;
+    });
+    // Four numbers; the lane count (1-4) is the third (vcmp) or the fourth.
+    const auto four = [&text](sv name, bool lanes_last) {
+        rewrite_calls(text, std::string("ctx.").append(name).append("("), [&](CallScan &s, std::string &out) {
+            sv a, b, c, d;
+            if (!s.digits(a) || !s.lit("u, ") || !s.digits(b) || !s.lit("u, ")) return false;
+            if (lanes_last ? !(s.digits(c) && s.lit("u, ") && s.range('1', '4', d))
+                           : !(s.range('1', '4', c) && s.lit("u, ") && s.digits(d))) return false;
+            if (!s.lit("u);")) return false;
+            out << "ctx." << name << "_ct<" << a << "u, " << b << "u, " << c << "u, " << d << "u>();";
+            return true;
+        });
+    };
+    four("execute_vfpu_vcmp", false);
+    rewrite_calls(text, "ctx.execute_vfpu_vcmov(", [](CallScan &s, std::string &out) {
+        sv a, b, lanes, cond;
+        if (!s.digits(a) || !s.lit("u, ") || !s.digits(b) || !s.lit("u, ") || !s.range('1', '4', lanes) ||
+            !s.lit("u, ") || !s.range('0', '7', cond) || !s.lit("u, ")) return false;
+        const sv flag = s.lit("true") ? sv("true") : s.lit("false") ? sv("false") : sv();
+        if (flag.empty() || !s.lit(");")) return false;
+        out << "ctx.execute_vfpu_vcmov_ct<" << a << "u, " << b << "u, " << lanes << "u, " << cond << "u, " << flag
+            << ">();";
+        return true;
+    });
+    four("execute_vfpu_vdot", true);
+    four("execute_vfpu_vscl", true);
 
     // Only real registers can be specialised: there are 128 scalar and 16
     // control registers, and the compile-time form asserts that. Data decoded as
     // an MTV can name any of 256, and the runtime form ignores those the way the
     // hardware does, so leave them as calls rather than failing the build.
-    const auto specialise_scalar = [&text](std::string_view needle, const std::regex &pattern,
-                                          const std::string &replacement) {
-        if (text.find(needle) == std::string::npos) return;
-        std::string result;
-        auto begin = std::sregex_iterator(text.begin(), text.end(), pattern);
-        std::size_t copied = 0u;
-        for (auto it = begin; it != std::sregex_iterator(); ++it) {
-            const std::smatch &match = *it;
-            const auto position = static_cast<std::size_t>(match.position(0));
-            result.append(text, copied, position - copied);
-            if (std::stoul(match[1].str()) < 144u)
-                result.append(match.format(replacement));
-            else
-                result.append(match.str(0));
-            copied = position + static_cast<std::size_t>(match.length(0));
-        }
-        result.append(text, copied, std::string::npos);
-        text = std::move(result);
-    };
-
-    static const std::regex scalar_read(R"(ctx\.vfpu_scalar_bits\(([0-9]+)u\))");
-    specialise_scalar("ctx.vfpu_scalar_bits(", scalar_read, "ctx.vfpu_scalar_bits_ct<$1u>()");
+    const auto real = [](sv index) { return index.size() <= 3u && std::stoul(std::string(index)) < 144u; };
+    rewrite_calls(text, "ctx.vfpu_scalar_bits(", [&](CallScan &s, std::string &out) {
+        sv index;
+        if (!s.digits(index) || !s.lit("u)") || !real(index)) return false;
+        out << "ctx.vfpu_scalar_bits_ct<" << index << "u>()";
+        return true;
+    });
     // set_vfpu_scalar_bits second arguments in generated code stay on one line.
-    static const std::regex scalar_write(R"(ctx\.set_vfpu_scalar_bits\(([0-9]+)u, ([^;\n]+)\);)");
-    specialise_scalar("ctx.set_vfpu_scalar_bits(", scalar_write,
-                      "ctx.set_vfpu_scalar_bits_ct<$1u>($2);");
+    rewrite_calls(text, "ctx.set_vfpu_scalar_bits(", [&](CallScan &s, std::string &out) {
+        sv index, value;
+        if (!s.digits(index) || !s.lit("u, ") || !s.until(";\n", value) || !s.lit(";")) return false;
+        if (value.size() < 2u || value.back() != ')' || !real(index)) return false;
+        value.remove_suffix(1u);
+        out << "ctx.set_vfpu_scalar_bits_ct<" << index << "u>(" << value << ");";
+        return true;
+    });
     return text;
 }
 
