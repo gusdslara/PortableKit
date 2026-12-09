@@ -20,8 +20,14 @@ namespace portablekit {
 [[nodiscard]] std::filesystem::path bundled_overlay_directory();
 
 // Where the fonts a release ships are: fonts/ next to the executable, or
-// Contents/Resources/fonts in a macOS app bundle.
+// Contents/Resources/fonts in a macOS app bundle. A regional engine without
+// its own fonts/ uses the package's (see shared_package_directory).
 [[nodiscard]] std::filesystem::path bundled_font_directory();
+
+// A regional engine runs from <package>/engines/<edition>/. Files it shares
+// byte for byte with the package's first engine (the stage templates, the
+// fonts) ship once, in <package>; this returns <package> there, else empty.
+[[nodiscard]] std::filesystem::path shared_package_directory();
 
 // Font files a release ships in fonts/ next to the executable, as fallbacks
 // after the system's own fonts.

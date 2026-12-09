@@ -87,7 +87,18 @@ std::filesystem::path bundled_overlay_directory() { return shipped_directory("Fr
 // Android unpacks the APK's assets into a directory it names at start-up.
 std::filesystem::path bundled_font_directory() {
     if (!bundled_resource_directory().empty()) return bundled_resource_directory() / "fonts";
-    return shipped_directory("Resources", "fonts");
+    const std::filesystem::path own = shipped_directory("Resources", "fonts");
+    std::error_code ec;
+    if (const std::filesystem::path shared = shared_package_directory();
+        !shared.empty() && !std::filesystem::is_directory(own, ec))
+        return shared / "fonts";
+    return own;
+}
+
+std::filesystem::path shared_package_directory() {
+    const std::filesystem::path directory = executable_directory();
+    if (directory.empty() || directory.parent_path().filename() != "engines") return {};
+    return directory.parent_path().parent_path();
 }
 
 std::vector<std::filesystem::path> bundled_fonts() {

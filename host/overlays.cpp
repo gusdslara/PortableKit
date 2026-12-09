@@ -250,6 +250,19 @@ void load_overlay_libraries() {
     for (const std::filesystem::directory_entry &entry : entries) {
         if (entry.is_regular_file() && is_overlay_library(entry.path())) paths.push_back(entry.path());
     }
+#if !defined(PORTABLEKIT_ANDROID_APP)
+    // A regional engine shares the package's stage templates when they are
+    // the same (shared_package_directory); its own copy wins.
+    const auto is_templates = [](const std::filesystem::path &path) { return path.stem() == "templates"; };
+    if (const std::filesystem::path shared = shared_package_directory();
+        !shared.empty() && std::none_of(paths.begin(), paths.end(), is_templates)) {
+        for (const std::filesystem::directory_entry &entry :
+             std::filesystem::directory_iterator(shared / "overlays", ec)) {
+            if (entry.is_regular_file() && is_overlay_library(entry.path()) && is_templates(entry.path()))
+                paths.push_back(entry.path());
+        }
+    }
+#endif
     std::sort(paths.begin(), paths.end());
     for (const std::filesystem::path &path : paths) load_overlay_library(path);
     // Overlays built from templates find theirs before any is installed.
