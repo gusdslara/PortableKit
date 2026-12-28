@@ -1,7 +1,6 @@
-// Renderer helpers that need no GPU: the index lists that let transformed
-// draws skip expanding their vertices must name, position by position, the
-// vertex the expansion would have written there.
+// Renderer helpers that need no GPU.
 
+#include "gpu/screen_clear.hpp"
 #include "gpu/triangle_indices.hpp"
 #include "gpu/texture_decode.hpp"
 
@@ -109,6 +108,46 @@ void test_other_primitives() {
     }
 }
 
+void test_screen_clears() {
+    using portablekit::gpu::clears_screen;
+    portablekit::gpu::DrawCall call{};
+    call.primitive = PrimitiveType::Sprites;
+    call.clear_mode = call.through = true;
+    call.clear_flags = 7u;
+    const auto strip = [&](float left, float right) {
+        call.vertices.emplace_back().position = {left, 0.0f};
+        call.vertices.emplace_back().position = {right, 272.0f};
+    };
+    strip(480.0f, 0.0f);
+    expect(clears_screen(call), "one full-screen rectangle with reversed x coordinates");
+    call.vertices.clear();
+    for (int x = 0; x < 512; x += 64) strip(x, x + 64);
+    expect(clears_screen(call), "eight adjacent clear strips cover the display, including the final overshoot");
+    const float edge = call.vertices[6].position[0];
+    call.vertices[6].position[0] = edge + 1.0f;
+    expect(!clears_screen(call), "a gap between clear strips keeps the old picture");
+    call.vertices[6].position[0] = edge - 1.0f;
+    expect(clears_screen(call), "overlapping strips still cover the screen");
+    call.vertices[6].position[0] = edge;
+    call.vertices[7].position[1] = 271.0f;
+    expect(!clears_screen(call), "a short strip leaves the bottom row");
+    call.vertices[7].position[1] = 272.0f;
+    call.viewport.scissor_x2 = 478u;
+    expect(!clears_screen(call), "the scissor clips a column");
+    call.viewport.scissor_x2 = 479u;
+    call.indices = {0, 1};
+    expect(!clears_screen(call), "unused vertices of an indexed draw do not count");
+    call.indices.clear();
+    call.through = false;
+    expect(!clears_screen(call), "transformed vertices are not screen coordinates");
+    call.through = true;
+    call.clear_mode = false;
+    expect(!clears_screen(call), "an ordinary sprite draw cannot clear the view");
+    call.clear_mode = true;
+    call.vertices.resize(14u);
+    expect(!clears_screen(call), "a partial clear leaves the right edge");
+}
+
 void test_framebuffer_palettes() {
     using portablekit::gpu::TextureFormat;
     using portablekit::gpu::TextureState;
@@ -147,6 +186,7 @@ int main() {
     test_matches_expansion();
     test_large_mesh();
     test_other_primitives();
+    test_screen_clears();
     test_framebuffer_palettes();
     std::cout << (failures ? "FAIL" : "PASS") << ": render helpers (" << failures << " failures)\n";
     return failures ? 1 : 0;

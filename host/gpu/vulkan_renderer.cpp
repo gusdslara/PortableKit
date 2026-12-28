@@ -7,6 +7,7 @@
 #include "frame_pacing.hpp"
 #include "image_write.hpp"
 #include "replacement_textures.hpp"
+#include "screen_clear.hpp"
 #include "texture_decode.hpp"
 #include "triangle_indices.hpp"
 #include "texture_pack.hpp"
@@ -69,8 +70,6 @@ std::string default_window_title() {
 
 namespace {
 
-constexpr std::uint32_t kPspWidth = 480u;
-constexpr std::uint32_t kPspHeight = 272u;
 // Auto resolution draws the game at the window's size in pixels, up to this
 // many lines: 6 x 272, the largest multiple the menu offers.
 constexpr std::uint32_t kMaxAutoLines = 6u * kPspHeight;
@@ -146,20 +145,6 @@ void set_uv_rect(GpuVertex &vertex, float u_min, float v_min, float u_max, float
     vertex.ny = v_min;
     vertex.nz = u_max;
     vertex.w = v_max;
-}
-
-// A clear sprite over the whole screen, inside a scissor that keeps all of it.
-bool clears_screen(const DrawCall &call) {
-    if (!call.clear_mode || !call.through || call.primitive != PrimitiveType::Sprites ||
-        call.vertices.size() != 2u || !call.indices.empty() || call.viewport.scissor_x1 != 0u ||
-        call.viewport.scissor_y1 != 0u || call.viewport.scissor_x2 < kPspWidth - 1u ||
-        call.viewport.scissor_y2 < kPspHeight - 1u)
-        return false;
-    const Vertex &a = call.vertices[0];
-    const Vertex &b = call.vertices[1];
-    return std::min(a.position[0], b.position[0]) <= 0.0f && std::min(a.position[1], b.position[1]) <= 0.0f &&
-           std::max(a.position[0], b.position[0]) >= static_cast<float>(kPspWidth) &&
-           std::max(a.position[1], b.position[1]) >= static_cast<float>(kPspHeight);
 }
 
 // A through-mode tile is an axis-aligned rectangle of pixels showing an
@@ -7127,11 +7112,12 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
 
     if (!impl.pass_active || impl.current_target != call.target.color_address) {
         impl.end_pass();
-        // A clear that covers the whole screen, first in its pass, writes
-        // every pixel of what it clears: nothing needs loading for it.
+        // Keep the load optimization limited to a single full-screen
+        // rectangle at the start of the pass.
         std::uint32_t overwritten = 0u;
         static const bool no_clear_load = portablekit::env("NO_CLEAR_LOAD") != nullptr;
-        if (!no_clear_load && !perf::alternate_off(perf::NewPath::ClearLoad) && clears_screen(call)) {
+        if (!no_clear_load && !perf::alternate_off(perf::NewPath::ClearLoad) &&
+            call.vertices.size() == 2u && clears_screen(call)) {
             if ((call.clear_flags & 3u) == 3u) overwritten |= 1u;
             if ((call.clear_flags & 4u) != 0u) overwritten |= 2u;
         }
