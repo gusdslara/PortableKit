@@ -1,9 +1,12 @@
 // Renderer helpers that need no GPU.
 
+#include "gpu/line_quads.hpp"
 #include "gpu/screen_clear.hpp"
 #include "gpu/triangle_indices.hpp"
 #include "gpu/texture_decode.hpp"
 
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <random>
@@ -148,6 +151,71 @@ void test_screen_clears() {
     expect(!clears_screen(call), "a partial clear leaves the right edge");
 }
 
+std::vector<portablekit::gpu::Vertex> lines(const portablekit::gpu::DrawCall &call) {
+    using portablekit::gpu::Vertex;
+    std::vector<Vertex> out;
+    const auto at = [&](std::size_t i) -> const Vertex & { return call.vertices[i]; };
+    portablekit::gpu::expand_lines(call, call.vertices.size(), 480, 272, at,
+                                  [&](const Vertex &v) { out.push_back(v); });
+    return out;
+}
+
+void test_lines() {
+    using namespace portablekit::gpu;
+    DrawCall call{};
+    call.primitive = PrimitiveType::LineStrip;
+    call.vertices.resize(3);
+    call.vertices[0].position = {1, 1, -1, 1};
+    call.vertices[1].position = {3, 0, 2, 1};
+    call.vertices[2].position = {3, 1, 2, 1};
+    call.vertices[0].color = 0x40123456u;
+    call.vertices[1].texcoord = {0.25f, 0.75f};
+
+    // A scaled model and a camera looking along +x. The projected endpoints
+    // are (-120, -51) and (120, 0), at depths 4 and 8.
+    call.world = {2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    call.view = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, -2, 1};
+    call.projection = {2, 0, 0, 0, 0, 1.5f, 0, 0, 0, 0, -1, -1, 0, 0, -1, 0};
+    call.viewport.x_scale = 240;
+    call.viewport.y_scale = -136;
+    const auto strip = lines(call);
+    expect(strip.size() == 12, "a transformed strip joins consecutive vertices");
+    if (strip.size() != 12) return;
+    const auto check_end = [&](const Vertex &p, const Vertex &q, float x, float y, float w) {
+        expect(2 * p.position[0] + 2 == w && 2 * q.position[0] + 2 == w, "line corners keep eye depth");
+        const float px = 480 * p.position[2] / w, py = -204 * p.position[1] / w;
+        const float qx = 480 * q.position[2] / w, qy = -204 * q.position[1] / w;
+        expect(std::abs(px + qx - 2 * x) < 0.001f && std::abs(py + qy - 2 * y) < 0.001f,
+               "the projected endpoint is centred between the corners");
+        expect(std::abs(std::hypot(px - qx, py - qy) - 1) < 0.001f, "a line stays one PSP pixel wide");
+        expect(std::abs(240 * (px - qx) + 51 * (py - qy)) < 0.01f, "width is perpendicular in screen space");
+    };
+    check_end(strip[0], strip[2], -120, -51, 4);
+    check_end(strip[1], strip[5], 120, 0, 8);
+    expect(strip[0].color == call.vertices[0].color && strip[3].color == strip[0].color &&
+               strip[1].texcoord == call.vertices[1].texcoord && strip[5].texcoord == strip[1].texcoord,
+           "each corner keeps its own endpoint's colour and texture coordinates");
+
+    call.primitive = PrimitiveType::Lines;
+    expect(lines(call).size() == 6, "a line list ignores an unpaired vertex");
+    call.vertices[0].position[0] = -1;
+    const auto crossing = lines(call);
+    expect(crossing.size() == 6 && crossing[0].position == call.vertices[0].position,
+           "an endpoint at w=0 stays finite for clipping");
+    call.vertices[1] = call.vertices[0];
+    expect(lines(call).empty(), "a line behind the eye is skipped");
+
+    call.through = true;
+    call.vertices[0].position = {0, 0, 10, 1};
+    call.vertices[1].position = {3, 4, 20, 1};
+    const auto flat = lines(call);
+    expect(flat.size() == 6 && flat[0].position == std::array<float, 4>{-0.4f, 0.3f, 10, 1} &&
+               flat[5].position == std::array<float, 4>{3.4f, 3.7f, 20, 1},
+           "through lines still use half a screen pixel on each side");
+    call.vertices[1] = call.vertices[0];
+    expect(lines(call).empty(), "a zero-length line makes no triangles");
+}
+
 void test_framebuffer_palettes() {
     using portablekit::gpu::TextureFormat;
     using portablekit::gpu::TextureState;
@@ -187,6 +255,7 @@ int main() {
     test_large_mesh();
     test_other_primitives();
     test_screen_clears();
+    test_lines();
     test_framebuffer_palettes();
     std::cout << (failures ? "FAIL" : "PASS") << ": render helpers (" << failures << " failures)\n";
     return failures ? 1 : 0;

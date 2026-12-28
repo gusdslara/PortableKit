@@ -6,6 +6,7 @@
 #include "frame_interpolation.hpp"
 #include "frame_pacing.hpp"
 #include "image_write.hpp"
+#include "line_quads.hpp"
 #include "replacement_textures.hpp"
 #include "screen_clear.hpp"
 #include "texture_decode.hpp"
@@ -6531,32 +6532,9 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
         }
         case PrimitiveType::Lines:
         case PrimitiveType::LineStrip: {
-            // Through-mode lines (MGS Portable Ops' radar rim and noise ring)
-            // as quads one PSP pixel wide, each vertex keeping its colour.
-            // Transformed lines are not drawn yet.
-            if (!call.through) return false;
-            const std::size_t step = call.primitive == PrimitiveType::Lines ? 2u : 1u;
-            for (std::size_t i = 0; i + 1u < count; i += step) {
-                const Vertex &a = vertex_at(i);
-                const Vertex &b = vertex_at(i + 1u);
-                const float dx = b.position[0] - a.position[0], dy = b.position[1] - a.position[1];
-                const float length = std::hypot(dx, dy);
-                if (length == 0.0f) continue;
-                const float nx = -dy / length * 0.5f, ny = dx / length * 0.5f;
-                const auto offset = [&](const Vertex &v, float sign) {
-                    Vertex out = v;
-                    out.position[0] += sign * nx;
-                    out.position[1] += sign * ny;
-                    return out;
-                };
-                const Vertex a0 = offset(a, 1.0f), a1 = offset(a, -1.0f), b0 = offset(b, 1.0f), b1 = offset(b, -1.0f);
-                push_vertex(a0);
-                push_vertex(b0);
-                push_vertex(a1);
-                push_vertex(a1);
-                push_vertex(b0);
-                push_vertex(b1);
-            }
+            static const bool no_transformed_lines = portablekit::env("NO_TRANSFORMED_LINES") != nullptr;
+            if (!call.through && no_transformed_lines) return false;
+            expand_lines(call, count, kPspWidth, kPspHeight, vertex_at, push_vertex);
             break;
         }
         default:
@@ -7022,7 +7000,10 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
         key.depth_test = call.depth.test_enabled && !call.through;
         key.depth_write = call.depth.write_enabled;
         key.depth_function = call.depth.function;
-        key.cull = call.culling_enabled && !call.through && call.primitive != PrimitiveType::Sprites;
+        // Only the guest's triangles have a facing. Lines and sprites
+        // become triangles here solely for rasterization.
+        key.cull = call.culling_enabled && !call.through && call.primitive >= PrimitiveType::Triangles &&
+                   call.primitive <= PrimitiveType::TriangleFan;
         key.cull_clockwise = call.cull_clockwise;
     }
     // Matches texture_params.w below: without an alpha test the pipeline's

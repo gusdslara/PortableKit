@@ -427,7 +427,9 @@ endif()
 
 # Renderer helpers that need no GPU.
 if(PSPRECOMP_BUILD_TESTS)
-    add_executable(portablekit_render_tests "${PORTABLEKIT_ROOT}/tests/render_tests.cpp")
+    add_executable(portablekit_render_tests
+        "${PORTABLEKIT_ROOT}/tests/render_tests.cpp"
+        "${PORTABLEKIT_ROOT}/host/gpu/frame_interpolation.cpp")
     target_include_directories(portablekit_render_tests PRIVATE "${PORTABLEKIT_ROOT}/host")
     target_link_libraries(portablekit_render_tests PRIVATE psprecomp_core)
     set_target_properties(portablekit_render_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
