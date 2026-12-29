@@ -1465,11 +1465,14 @@ std::uint32_t GeState::execute(const GuestMemory &memory, std::uint32_t pc, std:
             continue;
         }
         case kPrimitive:
-            draw_primitive(memory, data);
-            continue;
         case kBezier:
         case kSpline:
-            draw_patch(memory, command, data);
+            call_.command_address = pc - 4u;
+            call_.caller_address = call_stack_.empty() ? 0u : call_stack_.back() - 4u;
+            if (command == kPrimitive)
+                draw_primitive(memory, data);
+            else
+                draw_patch(memory, command, data);
             continue;
         default:
             handle_command(memory, command, data);

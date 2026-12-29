@@ -23,6 +23,7 @@
 namespace psprecomp {
 struct AllegrexContext;
 class Elf32Image;
+class GuestMemory;
 class Runtime;
 } // namespace psprecomp
 
@@ -31,6 +32,9 @@ namespace portablekit {
 class HleRegistrar;
 namespace settings {
 struct Settings;
+}
+namespace gpu {
+struct DrawCall;
 }
 namespace gpu::interpolation {
 struct CutThresholds;
@@ -351,6 +355,11 @@ struct GameProfile {
     // where it keeps its projection. Null: the game draws only the PSP's
     // 480:272, and the renderer does not offer to widen it.
     void (*view_aspect_frame)(psprecomp::Runtime &, float aspect) = nullptr;
+    // For screen-space overlays on a widened 3D view, identify a whole
+    // group by the PSP x coordinate it should stay on. 240 centers it,
+    // a projected point keeps a marker on its target. No anchor leaves
+    // the layer at full width, as for fades and other screen effects.
+    std::optional<float> (*overlay_anchor)(const gpu::DrawCall &, const psprecomp::GuestMemory &) = nullptr;
     // The profile reads settings::current().fov_percent and adjusts its own
     // projection and culling. False keeps this setting out of the menu.
     bool adjustable_fov = false;

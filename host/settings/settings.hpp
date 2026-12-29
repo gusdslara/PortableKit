@@ -28,7 +28,7 @@ enum class PresentMode { Fifo, Mailbox, Immediate };
 // How the game's picture meets the window. Original keeps the PSP's shape with
 // black bars, Stretch fills the window by stretching it, and Fill gives the
 // game the window's shape: its view widens or narrows to match (the vertical
-// field of view stays), and all 2D layers scale together to fill the window.
+// field of view stays). The profile can keep overlay groups in proportion.
 // A picture without that view (a menu, a cutscene, a movie) keeps the PSP's
 // shape, all of its layers together.
 enum class Aspect { Original, Stretch, Fill };

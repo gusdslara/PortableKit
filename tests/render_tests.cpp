@@ -1,6 +1,7 @@
 // Renderer helpers that need no GPU.
 
 #include "gpu/line_quads.hpp"
+#include "gpu/overlay.hpp"
 #include "gpu/screen_clear.hpp"
 #include "gpu/triangle_indices.hpp"
 #include "gpu/texture_decode.hpp"
@@ -108,6 +109,25 @@ void test_other_primitives() {
          {PrimitiveType::Points, PrimitiveType::Lines, PrimitiveType::LineStrip, PrimitiveType::Sprites}) {
         expect(!portablekit::gpu::triangle_indices(primitive, 4u, {}, 4u, out), "other primitives are refused");
         expect(out.empty(), "refused primitives leave no indices");
+    }
+}
+
+void test_overlay_x() {
+    using portablekit::gpu::overlay_x;
+    // At 32:9 a 72x72 panel and its inclusive scissor keep their PSP width.
+    const float sx = 1920.0f / 480.0f, sy = 540.0f / 272.0f;
+    const auto centered = overlay_x(sx, sy, 240.0f);
+    expect(centered.scale == sy && centered.pixel(240.0f) == 960.0f, "center the overlay at the vertical scale");
+    expect(std::lround(centered.pixel(404.0f)) == 1286 && std::lround(centered.pixel(475.0f + 1.0f)) == 1429,
+           "both edges of a panel follow its viewport");
+    const auto mark = overlay_x(sx, sy, 372.0f);
+    expect(mark.scale == sy && mark.pixel(372.0f) == 1488.0f, "keep a mark on its projected point");
+    const auto full = overlay_x(sx, sy, std::nullopt);
+    expect(full.pixel(0.0f) == 0.0f && full.pixel(480.0f) == 1920.0f, "unclassified layers fill the target");
+    expect(overlay_x(1260.0f / 480.0f, sy, 240.0f).scale == sy, "fit at 21:9");
+    for (float width : {864.0f, 960.0f, 962.0f}) {
+        const auto plain = overlay_x(width / 480.0f, sy, 240.0f);
+        expect(plain.offset == 0.0f && plain.scale == width / 480.0f, "leave narrow and near-PSP targets alone");
     }
 }
 
@@ -254,6 +274,7 @@ int main() {
     test_matches_expansion();
     test_large_mesh();
     test_other_primitives();
+    test_overlay_x();
     test_screen_clears();
     test_lines();
     test_framebuffer_palettes();

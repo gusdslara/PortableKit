@@ -172,6 +172,10 @@ struct DrawCall {
     bool clear_mode{};                   // CLEARMODE is active for this draw
     std::uint32_t clear_flags{};         // CLEARMODE bits 8..10: color, alpha/stencil, depth
     std::uint32_t vertex_type{};
+    // A profile can recognise the display-list range that owns a draw,
+    // including a sublist reached by a CALL in that range.
+    std::uint32_t command_address{};
+    std::uint32_t caller_address{};     // zero outside a sublist
     // Where the vertices and indices were read from and how many the prim
     // consumed: what recognises the same draw in the next frame.
     std::uint32_t vertex_address{};

@@ -7,6 +7,7 @@
 #include "frame_pacing.hpp"
 #include "image_write.hpp"
 #include "line_quads.hpp"
+#include "overlay.hpp"
 #include "replacement_textures.hpp"
 #include "screen_clear.hpp"
 #include "texture_decode.hpp"
@@ -3617,12 +3618,17 @@ bool VulkanRenderer::Impl::create_ui_framebuffers(std::string &error) {
     return true;
 }
 
+static bool stretch_2d() {
+    static const bool enabled = portablekit::env("STRETCH_2D") != nullptr;
+    return enabled;
+}
+
 // Scales the game frame onto the swapchain image, which is in TRANSFER_DST
 // layout: stretched over the whole window, or at the PSP's aspect ratio with
 // black bars. Fill's target already has the window's shape; a picture without
 // the game's 3D view (show_flat: a menu, a cutscene, a movie) keeps the PSP's
 // shape under Fill too, unless the window's is within 1% of it (16:9 is).
-// <prefix>_STRETCH_2D stretches such a picture, a movie too.
+// <prefix>_STRETCH_2D stretches flat pictures and overlays alike.
 void VulkanRenderer::Impl::record_game_blit(VkCommandBuffer commands, VkImage source, VkImage destination) {
     const auto width = static_cast<std::int32_t>(content_rect.extent.width);
     const auto height = static_cast<std::int32_t>(content_rect.extent.height);
@@ -3632,10 +3638,9 @@ void VulkanRenderer::Impl::record_game_blit(VkCommandBuffer commands, VkImage so
     VkOffset3D high{x0 + width, y0 + height, 1};
     const bool partial = width < static_cast<std::int32_t>(swapchain_extent.width) ||
                          height < static_cast<std::int32_t>(swapchain_extent.height);
-    static const bool stretch_2d = portablekit::env("STRETCH_2D") != nullptr;
     const double shape = static_cast<double>(width) * kPspHeight / (static_cast<double>(std::max(height, 1)) * kPspWidth);
     const bool keep_shape = aspect == settings::Aspect::Original ||
-                            (aspect == settings::Aspect::Fill && show_flat && !stretch_2d && std::fabs(shape - 1.0) > 0.01);
+                            (aspect == settings::Aspect::Fill && show_flat && !stretch_2d() && std::fabs(shape - 1.0) > 0.01);
     if (keep_shape || partial) {
         std::int32_t shown_width = width;
         std::int32_t shown_height = height;
@@ -7105,6 +7110,7 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
         impl.begin_pass(call.target.color_address, overwritten);
         if (!impl.pass_active) return;
     }
+    std::optional<float> anchor;
     {
         Impl::Target &drawn = impl.targets.at(call.target.color_address);
         const bool layout_changed =
@@ -7119,6 +7125,11 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
             if ((call.clear_flags & 1u) != 0u && clears_screen(call)) drawn.view = false;
         } else if (!call.through || (framebuffer_source.target != nullptr && framebuffer_source.target->view)) {
             drawn.view = true;
+        } else if (drawn.view && framebuffer_source.target == nullptr && impl.aspect == settings::Aspect::Fill &&
+                   !stretch_2d()) {
+            // Flat frames are fitted as one picture at the blit. Over a view
+            // only the game can group panels, their borders, text and tiles.
+            if (const auto place = portablekit::game().overlay_anchor) anchor = place(call, memory);
         }
     }
     // The GE viewport maps normalised device coordinates onto the screen as
@@ -7127,18 +7138,19 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // scale/offset that drives the 16-bit depth buffer. Folding all of that into
     // the Vulkan viewport reproduces the PSP's screen space exactly, including a
     // reversed depth range, and keeps triangle winding as the GE sees it. Through
-    // draws bypass the transform, so they keep the plain full-target viewport.
+    // draws bypass the transform and may have a group viewport of their own.
     // A target holds the game's 480x272 screen whatever its size, so a PSP
     // pixel is scale_x by scale_y of its pixels: equal at a multiple of
     // 480x272, different under Fill.
-    // Keep all 2D layers in these same screen coordinates. Fitting only
-    // narrow draws separated text, borders and tiled comic art from their
-    // full-width backgrounds.
     const float scale_x = static_cast<float>(impl.target_extent.width) / static_cast<float>(kPspWidth);
     const float scale_y = static_cast<float>(impl.target_extent.height) / static_cast<float>(kPspHeight);
+    const ScreenX screen_x = overlay_x(scale_x, scale_y, anchor);
     VkViewport vk_viewport{0.0f, 0.0f, static_cast<float>(impl.target_extent.width),
                            static_cast<float>(impl.target_extent.height), 0.0f, 1.0f};
-    if (!call.through && call.viewport.x_scale != 0.0f && call.viewport.y_scale != 0.0f) {
+    if (screen_x.scale != scale_x) {
+        vk_viewport.x = screen_x.offset;
+        vk_viewport.width = screen_x.scale * kPspWidth;
+    } else if (!call.through && call.viewport.x_scale != 0.0f && call.viewport.y_scale != 0.0f) {
         const ViewportState &vp = call.viewport;
         vk_viewport.x = (vp.x_offset - vp.offset_x - vp.x_scale) * scale_x;
         vk_viewport.y = (vp.y_offset - vp.offset_y - vp.y_scale) * scale_y;
@@ -7169,17 +7181,14 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     const std::uint32_t sy1 = clamp_axis(call.viewport.scissor_y1, kPspHeight - 1u);
     const std::uint32_t sx2 = clamp_axis(std::max(call.viewport.scissor_x2, sx1), kPspWidth - 1u);
     const std::uint32_t sy2 = clamp_axis(std::max(call.viewport.scissor_y2, sy1), kPspHeight - 1u);
-    // The scissor and every 2D layer use the same PSP screen coordinates.
-    const float edges[4]{static_cast<float>(sx1), static_cast<float>(sy1), static_cast<float>(sx2 + 1u),
-                         static_cast<float>(sy2 + 1u)};
-    const auto to_pixels = [](float edge, float scale, std::uint32_t size) {
-        return static_cast<std::int32_t>(
-            std::clamp(std::lround(edge * scale), 0l, static_cast<long>(size)));
+    // The scissor edges follow the same group as the vertices.
+    const auto to_pixels = [](float edge, std::uint32_t size) {
+        return static_cast<std::int32_t>(std::clamp(std::lround(edge), 0l, static_cast<long>(size)));
     };
-    const std::int32_t left = to_pixels(edges[0], scale_x, impl.target_extent.width);
-    const std::int32_t top = to_pixels(edges[1], scale_y, impl.target_extent.height);
-    const std::int32_t right = std::max(left, to_pixels(edges[2], scale_x, impl.target_extent.width));
-    const std::int32_t bottom = std::max(top, to_pixels(edges[3], scale_y, impl.target_extent.height));
+    const std::int32_t left = to_pixels(screen_x.pixel(sx1), impl.target_extent.width);
+    const std::int32_t top = to_pixels(sy1 * scale_y, impl.target_extent.height);
+    const std::int32_t right = std::max(left, to_pixels(screen_x.pixel(sx2 + 1u), impl.target_extent.width));
+    const std::int32_t bottom = std::max(top, to_pixels((sy2 + 1u) * scale_y, impl.target_extent.height));
     VkRect2D vk_scissor{};
     vk_scissor.offset = {left, top};
     vk_scissor.extent = {static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)};
@@ -8337,13 +8346,14 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         }
         scratch_at = at + bytes;
         if (flow.clip) {
-            const float sx = static_cast<float>(target_extent.width) / static_cast<float>(kPspWidth);
+            const ScreenX screen_x{state.viewport.width / kPspWidth, state.viewport.x};
             const float sy = static_cast<float>(target_extent.height) / static_cast<float>(kPspHeight);
             VkRect2D &scissor = state.scissor;
-            const std::int32_t left = std::max(scissor.offset.x, static_cast<std::int32_t>(std::floor(flow.left * sx)));
+            const std::int32_t left =
+                std::max(scissor.offset.x, static_cast<std::int32_t>(std::floor(screen_x.pixel(flow.left))));
             const std::int32_t top = std::max(scissor.offset.y, static_cast<std::int32_t>(std::floor(flow.top * sy)));
             const std::int32_t right = std::min(scissor.offset.x + static_cast<std::int32_t>(scissor.extent.width),
-                                                static_cast<std::int32_t>(std::ceil(flow.right * sx)));
+                                                static_cast<std::int32_t>(std::ceil(screen_x.pixel(flow.right))));
             const std::int32_t bottom = std::min(scissor.offset.y + static_cast<std::int32_t>(scissor.extent.height),
                                                  static_cast<std::int32_t>(std::ceil(flow.bottom * sy)));
             scissor.offset = {left, top};
