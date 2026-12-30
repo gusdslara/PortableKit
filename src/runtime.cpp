@@ -4,6 +4,14 @@
 #include "psprecomp/interpreter.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <climits>
+#include <csetjmp>
+#include <exception>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <type_traits>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -197,6 +205,64 @@ void append_gpr_dump(std::ostringstream &message, const AllegrexContext &ctx) {
 }
 }
 
+// Code compiled on the player's device (TinyCC) has no unwind tables, so a
+// C++ exception thrown below a C corpus's frames cannot unwind through them.
+// Every service a C corpus calls catches it and jumps back here instead,
+// to where the runtime entered generated code, which throws it again as if
+// nothing in between had run. Frames skipped this way are generated code
+// and the chaining calls' depth guards, restored below; the error that
+// caused the jump ends the dispatch anyway.
+namespace {
+
+struct CCorpusBarrier {
+    std::jmp_buf jump;
+    CCorpusBarrier *previous;
+    std::exception_ptr error;
+    std::uint32_t chain_depth;
+};
+
+thread_local CCorpusBarrier *t_c_barrier = nullptr;
+// Set once a C corpus registers anything: until then no barrier is needed.
+std::atomic<bool> g_c_corpus_registered{false};
+
+[[noreturn]] void leave_c_corpus() {
+    CCorpusBarrier *barrier = t_c_barrier;
+    if (barrier == nullptr) throw;
+    barrier->error = std::current_exception();
+    std::longjmp(barrier->jump, 1);
+}
+
+// Runs a service for a C corpus, turning an exception into leave_c_corpus().
+template <class Call>
+auto c_service(Call call) -> decltype(call()) {
+    try {
+        return call();
+    } catch (...) {
+        leave_c_corpus();
+    }
+}
+
+} // namespace
+
+void Runtime::invoke_generated(RecompiledFunction function, AllegrexContext &ctx) {
+    if (!g_c_corpus_registered.load(std::memory_order_relaxed)) {
+        function(*this, ctx);
+        return;
+    }
+    CCorpusBarrier barrier;
+    barrier.previous = t_c_barrier;
+    barrier.chain_depth = chain_depth_;
+    t_c_barrier = &barrier;
+    if (setjmp(barrier.jump) == 0) {
+        function(*this, ctx);
+        t_c_barrier = barrier.previous;
+        return;
+    }
+    t_c_barrier = barrier.previous;
+    chain_depth_ = barrier.chain_depth;
+    std::rethrow_exception(barrier.error);
+}
+
 bool Runtime::run_starvation_boundary(AllegrexContext &ctx) {
     const std::uint64_t interval = g_corpus_process.starvation_interval;
     if (g_starvation_hook == nullptr || interval == 0u) return true;
@@ -361,6 +427,62 @@ bool Runtime::invoke_chained_unit(AllegrexContext &ctx, std::uint32_t unit_index
     return account_dispatch_work(ctx, true);
 }
 
+bool Runtime::invoke_chained_direct_entry(AllegrexContext &ctx, std::uint32_t unit_index, std::uint16_t entry_id,
+                                          std::uint32_t target_pc, GuestMemory::AotFastView *shared_aot_mem) {
+    // CorpusRuntime::invoke_chained_direct, step for step, with the template
+    // arguments as values. A C corpus always knows the target, so ctx.pc is
+    // set wherever the template sets DirectTargetPc.
+#if defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
+    if (unit_index >= kGeneratedUnitFastCapacity || !generated_unit_layout_valid_) {
+#else
+    if (process_->chain_observers_active || unit_index >= kGeneratedUnitFastCapacity ||
+        !generated_unit_layout_valid_) {
+#endif
+        ctx.pc = target_pc;
+        return invoke_chained_unit(ctx, unit_index, shared_aot_mem);
+    }
+    if (generated_unit_disabled_[unit_index] != 0u) {
+        ctx.pc = target_pc;
+        return invoke_chained_call(ctx, shared_aot_mem);
+    }
+    if (chain_depth_ >= chain_depth_limit_) {
+        ctx.pc = target_pc;
+        return false;
+    }
+    const RecompiledEntryFunction entry = generated_unit_entries_[unit_index];
+    if (entry == nullptr || entry_id == 0u) {
+        ctx.pc = target_pc;
+        return invoke_chained_unit(ctx, unit_index, shared_aot_mem);
+    }
+    {
+        struct DepthGuard {
+            std::uint32_t &depth;
+            explicit DepthGuard(std::uint32_t &value) : depth(value) { ++depth; }
+            ~DepthGuard() { --depth; }
+        } guard(chain_depth_);
+        if (shared_aot_mem != nullptr) {
+            entry(*this, ctx, entry_id, *shared_aot_mem);
+        } else {
+            GuestMemory::AotFastView local_view = fast_view_;
+            entry(*this, ctx, entry_id, local_view);
+        }
+    }
+#if !defined(PSPRECOMP_AOT_PRODUCTION_FASTPATHS)
+    if (track_dispatch_counters_) {
+        ++chained_dispatches_;
+        ++dispatch_work_count_;
+    }
+#endif
+    if (chain_context_invalidated_) {
+        if (process_->starvation_interval != 0u) ++dispatches_since_import_;
+        return false;
+    }
+    const std::uint64_t starvation_interval = process_->starvation_interval;
+    if (starvation_interval == 0u) return true;
+    if (++dispatches_since_import_ < starvation_interval) return true;
+    return run_starvation_boundary(ctx);
+}
+
 void Runtime::register_generated_unit(std::uint32_t unit_index,
                                       std::uint32_t unit_address,
                                       std::uint32_t unit_span,
@@ -394,7 +516,7 @@ bool Runtime::invoke_isolated_aot(std::uint32_t address, AllegrexContext &ctx) {
     const RecompiledFunction function = lookup_function(address);
     if (function == nullptr) return false;
     ctx.pc = address;
-    function(*this, ctx);
+    invoke_generated(function, ctx);
     ctx.gpr[0] = 0u;
     return true;
 }
@@ -672,7 +794,7 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
                 if (g_pre_dispatch_hook != nullptr)
                     g_pre_dispatch_hook(*this, cpu_, before, dispatch_thread_uid);
                 try {
-                    function(*this, cpu_);
+                    invoke_generated(function, cpu_);
                 } catch (const Error &e) {
                     const FunctionEntry *function_entry = lookup_entry(before);
                     const std::string name = function_entry != nullptr ? function_entry->name : "unknown";
@@ -759,7 +881,7 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
                 if (g_pre_dispatch_hook != nullptr)
                     g_pre_dispatch_hook(*this, cpu_, before, dispatch_thread_uid);
                 try {
-                    function(*this, cpu_);
+                    invoke_generated(function, cpu_);
                 } catch (const Error &e) {
                     const FunctionEntry *function_entry = lookup_entry(before);
                     const std::string name = function_entry != nullptr ? function_entry->name : "unknown";
@@ -1066,7 +1188,7 @@ void Runtime::run(std::uint32_t entry, std::uint64_t max_dispatches) {
                           << " ra=" << hex32(cpu_.gpr[31]) << "\n";
             }
             try {
-                function(*this, cpu_);
+                invoke_generated(function, cpu_);
             } catch (const Error &e) {
                 if (trace_on_error) {
                     std::cerr << "[recent-dispatches] oldest-to-newest count=" << recent_count << "\n";
@@ -1380,5 +1502,298 @@ struct RuntimeCorpusHost {
 };
 
 const CorpusHostApi &corpus_host_api() { return RuntimeCorpusHost::table(); }
+
+// corpus_abi.h mirrors these layouts for code written in C. A mismatch is a
+// compile error here, never a corpus reading the wrong field.
+struct CorpusCLayout {
+    static_assert(std::is_standard_layout_v<AllegrexContext>);
+    static_assert(sizeof(PsprecompCContext) <= sizeof(AllegrexContext));
+    static_assert(offsetof(AllegrexContext, gpr) == offsetof(PsprecompCContext, gpr));
+    static_assert(offsetof(AllegrexContext, hi) == offsetof(PsprecompCContext, hi));
+    static_assert(offsetof(AllegrexContext, lo) == offsetof(PsprecompCContext, lo));
+    static_assert(offsetof(AllegrexContext, pc) == offsetof(PsprecompCContext, pc));
+    static_assert(offsetof(AllegrexContext, fpr) == offsetof(PsprecompCContext, fpr));
+    static_assert(offsetof(AllegrexContext, fcr31) == offsetof(PsprecompCContext, fcr31));
+    static_assert(offsetof(AllegrexContext, vfpu) == offsetof(PsprecompCContext, vfpu));
+    static_assert(offsetof(AllegrexContext, vfpu_ctrl) == offsetof(PsprecompCContext, vfpu_ctrl));
+
+    static_assert(sizeof(AotSlowPaths) == sizeof(PsprecompCSlowPaths));
+    static_assert(std::is_standard_layout_v<AotFastView>);
+    static_assert(sizeof(AotFastView) == sizeof(PsprecompCFastView));
+    static_assert(offsetof(AotFastView, owner_) == offsetof(PsprecompCFastView, owner));
+    static_assert(offsetof(AotFastView, slow_) == offsetof(PsprecompCFastView, slow));
+    static_assert(offsetof(AotFastView, ram_data_) == offsetof(PsprecompCFastView, ram_data));
+    static_assert(offsetof(AotFastView, ram_limit8_) == offsetof(PsprecompCFastView, ram_limit8));
+    static_assert(offsetof(AotFastView, ram_limit16_) == offsetof(PsprecompCFastView, ram_limit16));
+    static_assert(offsetof(AotFastView, ram_limit32_) == offsetof(PsprecompCFastView, ram_limit32));
+    static_assert(offsetof(AotFastView, write_watch_enabled_) == offsetof(PsprecompCFastView, write_watch_enabled));
+
+    static_assert(std::is_standard_layout_v<CorpusRuntime>);
+    static_assert(offsetof(CorpusRuntime, api_) == offsetof(PsprecompCRuntime, api));
+    static_assert(offsetof(CorpusRuntime, process_) == offsetof(PsprecompCRuntime, process));
+    static_assert(offsetof(CorpusRuntime, fast_view_) == offsetof(PsprecompCRuntime, fast_view));
+};
+
+namespace {
+
+// The C structs are the C++ objects under another name (CorpusCLayout).
+CorpusRuntime &cxx(PsprecompCRuntime *rt) { return *reinterpret_cast<CorpusRuntime *>(rt); }
+AllegrexContext &cxx(PsprecompCContext *ctx) { return *reinterpret_cast<AllegrexContext *>(ctx); }
+AotFastView *cxx(PsprecompCFastView *view) { return reinterpret_cast<AotFastView *>(view); }
+const AotFastView &cxx(const PsprecompCFastView *view) { return *reinterpret_cast<const AotFastView *>(view); }
+
+} // namespace
+
+struct RuntimeCorpusCServices {
+    static Runtime &host(PsprecompCRuntime *rt) { return static_cast<Runtime &>(cxx(rt)); }
+
+    static const PsprecompCServices &table() {
+        static const PsprecompCServices services{
+            PSPRECOMP_C_ABI_VERSION,
+            static_cast<std::uint32_t>(sizeof(PsprecompCServices)),
+            [](PsprecompCRuntime *rt, PsprecompCContext *ctx, PsprecompCFastView *view) -> bool {
+                return c_service([&] {
+                    return host(rt).invoke_chained_call(cxx(ctx), cxx(view));
+                });
+            },
+            [](PsprecompCRuntime *rt, PsprecompCContext *ctx, std::uint32_t unit, std::uint16_t entry,
+               std::uint32_t target, PsprecompCFastView *view) -> bool {
+                return c_service([&] {
+                    return host(rt).invoke_chained_direct_entry(cxx(ctx), unit, entry, target, cxx(view));
+                });
+            },
+            [](PsprecompCRuntime *rt, std::uint32_t pc, std::uint32_t instruction, const char *reason) {
+                c_service([&] {
+                    host(rt).unsupported(pc, instruction, reason);
+                });
+            },
+            [](PsprecompCRuntime *rt, std::uint32_t pc, std::uint32_t instruction) {
+                c_service([&] {
+                    host(rt).arithmetic_overflow(pc, instruction);
+                });
+            },
+            [](PsprecompCRuntime *rt, PsprecompCContext *ctx, std::uint32_t pc, std::uint32_t word) {
+                c_service([&] {
+                    execute_extra_instruction(host(rt), cxx(ctx), pc, word);
+                });
+            },
+            [](PsprecompCRuntime *rt, PsprecompCContext *c, std::uint32_t slot, const char *library,
+               std::uint32_t nid) {
+                c_service([&] {
+                    // The C++ import wrapper (psp_recomp's write_import_wrappers).
+                    Runtime &runtime = host(rt);
+                    AllegrexContext &ctx = cxx(c);
+                    const RuntimeExecutionContextToken caller_context = capture_runtime_execution_context();
+                    const std::uint32_t import_pc = ctx.pc;
+                    const std::uint32_t return_address = ctx.gpr[31];
+                    runtime.invoke_import_cached(slot, library, nid, ctx);
+                    if (!runtime.stopped() && runtime_execution_context_matches(caller_context) && ctx.pc == import_pc)
+                        ctx.pc = return_address;
+                });
+            },
+            [](PsprecompCRuntime *rt, std::uint32_t address, std::uint32_t existing) {
+                return c_service([&] {
+                    return host(rt).memory().aot_load_word_left(address, existing);
+                });
+            },
+            [](PsprecompCRuntime *rt, std::uint32_t address, std::uint32_t existing) {
+                return c_service([&] {
+                    return host(rt).memory().aot_load_word_right(address, existing);
+                });
+            },
+            [](PsprecompCRuntime *rt, std::uint32_t address, std::uint32_t value) {
+                c_service([&] {
+                    host(rt).memory().aot_store_word_left(address, value);
+                });
+            },
+            [](PsprecompCRuntime *rt, std::uint32_t address, std::uint32_t value) {
+                c_service([&] {
+                    host(rt).memory().aot_store_word_right(address, value);
+                });
+            },
+            [](const PsprecompCFastView *view, std::uint32_t address) {
+                return c_service([&] { return cxx(view).aot_load8(address); });
+            },
+            [](const PsprecompCFastView *view, std::uint32_t address) {
+                return c_service([&] { return cxx(view).aot_load16(address); });
+            },
+            [](const PsprecompCFastView *view, std::uint32_t address) {
+                return c_service([&] { return cxx(view).aot_load32(address); });
+            },
+            [](const PsprecompCFastView *view, std::uint32_t address, std::uint8_t value) {
+                c_service([&] {
+                    cxx(view).aot_store8(address, value);
+                });
+            },
+            [](const PsprecompCFastView *view, std::uint32_t address, std::uint16_t value) {
+                c_service([&] {
+                    cxx(view).aot_store16(address, value);
+                });
+            },
+            [](const PsprecompCFastView *view, std::uint32_t address, std::uint32_t value) {
+                c_service([&] {
+                    cxx(view).aot_store32(address, value);
+                });
+            },
+            []() { std::atomic_thread_fence(std::memory_order_seq_cst); },
+            [](PsprecompCRuntime *rt, std::uint32_t address, PsprecompCFunction function, const char *name) {
+                c_service([&] {
+                    g_c_corpus_registered.store(true, std::memory_order_relaxed);
+                    host(rt).register_function(address, reinterpret_cast<CorpusFunction>(function), name);
+                });
+            },
+            [](PsprecompCRuntime *rt, std::uint32_t unit_index, std::uint32_t unit_address, std::uint32_t unit_span,
+               PsprecompCFunction function, PsprecompCEntryFunction entry_function) {
+                c_service([&] {
+                    host(rt).register_generated_unit(unit_index, unit_address, unit_span,
+                                                     reinterpret_cast<CorpusFunction>(function),
+                                                     reinterpret_cast<CorpusEntryFunction>(entry_function));
+                });
+            },
+
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t a, std::uint32_t b) -> bool {
+                return cxx(ctx).execute_signed_add(d, a, b);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t a, std::uint32_t b) -> bool {
+                return cxx(ctx).execute_signed_sub(d, a, b);
+            },
+            [](PsprecompCContext *ctx, float value, std::uint32_t mode) {
+                return cxx(ctx).fpu_float_to_word(value, mode);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t reg) { return cxx(ctx).vfpu_scalar_bits(reg); },
+            [](PsprecompCContext *ctx, std::uint32_t reg, std::uint32_t value) {
+                cxx(ctx).set_vfpu_scalar_bits(reg, value);
+            },
+            [](PsprecompCContext *ctx, float *destination, std::uint32_t reg, std::uint32_t length) {
+                cxx(ctx).read_vfpu_vector(destination, reg, length);
+            },
+            [](PsprecompCContext *ctx, float *value, std::uint32_t length, std::uint32_t control) {
+                cxx(ctx).apply_vfpu_source_prefix(value, length, control);
+            },
+            [](PsprecompCContext *ctx, float *destination, std::uint32_t reg, std::uint32_t length,
+               std::uint32_t control) { cxx(ctx).read_vfpu_vector_with_source_prefix(destination, reg, length, control); },
+            [](PsprecompCContext *ctx, const float *source, std::uint32_t reg, std::uint32_t length) {
+                cxx(ctx).write_vfpu_vector(source, reg, length);
+            },
+            [](PsprecompCContext *ctx, const float *source, std::uint32_t reg, std::uint32_t length) {
+                cxx(ctx).write_vfpu_vector_with_destination_prefix(source, reg, length);
+            },
+            [](PsprecompCContext *ctx, float *destination, std::uint32_t reg, std::uint32_t side) {
+                cxx(ctx).read_vfpu_matrix(destination, reg, side);
+            },
+            [](PsprecompCContext *ctx, const float *source, std::uint32_t reg, std::uint32_t side) {
+                cxx(ctx).write_vfpu_matrix(source, reg, side);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vf2h(d, s, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vh2f(d, s, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n, std::uint32_t op) {
+                cxx(ctx).execute_vfpu_vx2i(d, s, n, op);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vi2uc(d, s, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vi2s(d, s, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vt5650(d, s, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t n, std::uint32_t mode) {
+                cxx(ctx).execute_vfpu_vrnd(d, n, mode);
+            },
+            [](PsprecompCContext *c, std::uint32_t d, std::uint32_t s, std::uint32_t t, std::uint32_t n) {
+                // execute_vfpu_vdot_ct, which C++ corpora run, rather than
+                // execute_vfpu_vdot: the sum starts from the first product,
+                // not from +0, so four products of -0 stay -0.
+                if (n == 0u || n > 4u) return;
+                AllegrexContext &ctx = cxx(c);
+                float source[4]{};
+                float target[4]{};
+                ctx.read_vfpu_vector(source, s, n);
+                ctx.read_vfpu_vector(target, t, n);
+                ctx.apply_vfpu_source_prefix(source, 4u, 0u);
+                ctx.apply_vfpu_source_prefix(target, 4u, 1u);
+                const float result[1]{source[0] * target[0] + source[1] * target[1] + source[2] * target[2] +
+                                      source[3] * target[3]};
+                ctx.write_vfpu_vector_with_destination_prefix(result, d, 1u);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t t, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vhdp(d, s, t, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n, bool average) {
+                cxx(ctx).execute_vfpu_horizontal(d, s, n, average);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t t, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_cross_quat(d, s, t, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t t, std::uint32_t n,
+               bool maximum) { cxx(ctx).execute_vfpu_vminmax(d, s, t, n, maximum); },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t t, std::uint32_t n,
+               std::uint32_t op) { cxx(ctx).execute_vfpu_compare3(d, s, t, n, op); },
+            [](PsprecompCContext *ctx, std::uint32_t s, std::uint32_t t, std::uint32_t n, std::uint32_t condition) {
+                cxx(ctx).execute_vfpu_vcmp(s, t, n, condition);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n, std::uint32_t condition,
+               bool move_if_false) { cxx(ctx).execute_vfpu_vcmov(d, s, n, condition, move_if_false); },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t t, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vscl(d, s, t, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n, std::uint32_t immediate) {
+                cxx(ctx).execute_vfpu_vrot(d, s, n, immediate);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t n) {
+                cxx(ctx).execute_vfpu_vocp(d, s, n);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t t, std::uint32_t side) {
+                cxx(ctx).execute_vfpu_vmscl(d, s, t, side);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t s, std::uint32_t side) {
+                cxx(ctx).execute_vfpu_vmmov(d, s, side);
+            },
+            [](PsprecompCContext *ctx, std::uint32_t d, std::uint32_t side, std::uint32_t op) {
+                cxx(ctx).execute_vfpu_matrix_init(d, side, op);
+            },
+
+            [](float x) { return std::sqrt(x); },
+            [](float x) { return std::sin(x); },
+            [](float x) { return std::cos(x); },
+            [](float x) { return std::asin(x); },
+            [](float x) { return std::exp2(x); },
+            [](float x) { return std::log2(x); },
+            [](float x, int e) { return std::ldexp(x, e); },
+            [](double x) { return std::trunc(x); },
+            [](double x) { return std::floor(x); },
+            [](double x) { return std::ceil(x); },
+            [](double x) { return AllegrexContext::round_ties_to_even(x); },
+            [](std::uint32_t x) { return static_cast<std::uint32_t>(std::countl_zero(x)); },
+            [](std::uint32_t value) {
+                // The C++ emitter's BITREV lambda.
+                value = ((value >> 1u) & 0x55555555u) | ((value & 0x55555555u) << 1u);
+                value = ((value >> 2u) & 0x33333333u) | ((value & 0x33333333u) << 2u);
+                value = ((value >> 4u) & 0x0F0F0F0Fu) | ((value & 0x0F0F0F0Fu) << 4u);
+                value = ((value >> 8u) & 0x00FF00FFu) | ((value & 0x00FF00FFu) << 8u);
+                return (value >> 16u) | (value << 16u);
+            },
+            // Callers never divide by zero or INT32_MIN by -1: the emitted
+            // DIV and DIVU handle those first, as the C++ does.
+            [](std::int32_t dividend, std::int32_t divisor) -> std::uint64_t {
+                if (divisor == 0 || (dividend == INT32_MIN && divisor == -1)) return 0u;
+                return static_cast<std::uint32_t>(dividend / divisor) |
+                    (static_cast<std::uint64_t>(static_cast<std::uint32_t>(dividend % divisor)) << 32u);
+            },
+            [](std::uint32_t dividend, std::uint32_t divisor) -> std::uint64_t {
+                if (divisor == 0u) return 0u;
+                return (dividend / divisor) | (static_cast<std::uint64_t>(dividend % divisor) << 32u);
+            },
+        };
+        return services;
+    }
+};
+
+const PsprecompCServices &corpus_c_services() { return RuntimeCorpusCServices::table(); }
 
 } // namespace psprecomp

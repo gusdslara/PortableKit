@@ -164,6 +164,8 @@ public:
     }
 
 private:
+    // Checks that corpus_abi.h mirrors this layout (src/runtime.cpp).
+    friend struct CorpusCLayout;
     // Canonicalize and rebase in one step. An address below the RAM base wraps
     // to a value far above any RAM size, so one unsigned compare rejects it
     // along with every out-of-range access.
@@ -381,6 +383,8 @@ public:
     }
 
 protected:
+    // Checks that corpus_abi.h mirrors this layout (src/runtime.cpp).
+    friend struct CorpusCLayout;
     CorpusRuntime(const CorpusHostApi *api, const CorpusProcessState *process) noexcept
         : api_(api), process_(process) {}
     ~CorpusRuntime() = default;

@@ -2,6 +2,8 @@
 
 #include "app_paths.hpp"
 
+#include "psprecomp/runtime.hpp"
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -45,6 +47,29 @@ std::optional<CorpusLibrary> open_corpus_library(const std::filesystem::path &pa
     const auto executable = reinterpret_cast<TextFn>(symbol(handle, "portablekit_corpus_executable"));
     const auto register_all =
         reinterpret_cast<void (*)(psprecomp::CorpusRuntime &)>(symbol(handle, "portablekit_corpus_register"));
+    if (version == nullptr && executable == nullptr && register_all == nullptr) {
+        // A C corpus: its registry's own names (psp_recomp --lang c).
+        const auto c_version = reinterpret_cast<VersionFn>(symbol(handle, "generated_corpus_c_abi_version"));
+        const auto c_executable = reinterpret_cast<TextFn>(symbol(handle, "generated_corpus_source_sha256"));
+        const auto register_c = reinterpret_cast<void (*)(PsprecompCRuntime *, const PsprecompCServices *)>(
+            symbol(handle, "register_generated_functions"));
+        if (c_version == nullptr || c_executable == nullptr || register_c == nullptr) {
+            error = "not a corpus library";
+            return std::nullopt;
+        }
+        if (c_version() != PSPRECOMP_C_ABI_VERSION) {
+            error = "built for C corpus ABI " + std::to_string(c_version()) + ", this program speaks " +
+                    std::to_string(PSPRECOMP_C_ABI_VERSION);
+            return std::nullopt;
+        }
+        if (!executable_sha256.empty() && executable_sha256 != c_executable()) {
+            error = "generated from another executable (" + std::string(c_executable()) + ")";
+            return std::nullopt;
+        }
+        CorpusLibrary library{path, nullptr, handle};
+        library.register_c = register_c;
+        return library;
+    }
     if (version == nullptr || executable == nullptr || register_all == nullptr) {
         error = "not a corpus library";
         return std::nullopt;
@@ -59,6 +84,13 @@ std::optional<CorpusLibrary> open_corpus_library(const std::filesystem::path &pa
         return std::nullopt;
     }
     return CorpusLibrary{path, register_all, handle};
+}
+
+void CorpusLibrary::install(psprecomp::CorpusRuntime &runtime) const {
+    if (register_c != nullptr)
+        register_c(reinterpret_cast<PsprecompCRuntime *>(&runtime), &psprecomp::corpus_c_services());
+    else
+        register_all(runtime);
 }
 
 std::filesystem::path variant_corpus_path(const ProfileVariant &variant) {

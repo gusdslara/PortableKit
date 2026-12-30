@@ -307,7 +307,7 @@ Generated code used to include `runtime.hpp` and reach into `Runtime`: its priva
 - Measured on LocoRoco 2 at -O0: the same speed (11.8 ms of guest time a frame in level 2 before and after), registration in 0.07 s instead of 0.14, and a library of 234 MB instead of 335 (no `std::string` built for each of 789 044 registrations).
 - Host functions registered as guest code (the kernel's stubs, the import stub, the tests' fixtures) take `CorpusRuntime &` and cast back. Overlay libraries take `CorpusRuntime &`; `kOverlayAbiVersion` is 2, so older ones are refused. Every port regenerates and recompiles its corpus once (accepted by the maintainer).
 
-The app's cache key follows from it. The library is `<data>/cache/<game id>/<abi>-O<level>/corpus.<dylib|so|dll>`, and `<abi>` is a SHA-256 over `corpus_abi.hpp`, `allegrex_context.hpp`, the recompiler's sources (`codegen_main.cpp`, the decoder, the analysis, the ELF reader) and the compile definitions ([`cmake/corpus_abi.cmake`](../apps/portablekit/cmake/corpus_abi.cmake)); the runtime's `.cpp` files and `runtime.hpp` no longer invalidate it. The library exports the corpus ABI version, the build's ABI hash and the executable it was generated from, and the program refuses one whose answers differ. When a game is compiled for a new ABI, its corpora of older ones are removed.
+The app's cache key follows from it. The library is `<data>/cache/<game id>/<abi>-O<level>/corpus.<dylib|so|dll>`, and `<abi>` is a SHA-256 over `corpus_abi.hpp`, `allegrex_context.hpp`, the recompiler's sources (`src/codegen.cpp`, the decoder, the analysis, the ELF reader) and the compile definitions ([`cmake/corpus_abi.cmake`](../apps/portablekit/cmake/corpus_abi.cmake)); the runtime's `.cpp` files and `runtime.hpp` no longer invalidate it. The library exports the corpus ABI version, the build's ABI hash and the executable it was generated from, and the program refuses one whose answers differ. When a game is compiled for a new ABI, its corpora of older ones are removed.
 
 ## Switching to compiled code
 
@@ -411,7 +411,7 @@ Each is a self-contained commit, so other branches can take them:
 | `portablekit_add_game(... EXTERNAL_KEYS NO_CORPUS HOST_MAIN_NAME <name>)`, absolute `SOURCES` | `cmake/PortableKit.cmake` |
 | `main()` under another name | `host/main.cpp` |
 | `set_code_miss_hook()`, `ui::set_status_overlay()` | `host/overlays.*`, `host/ui/*` |
-| **The corpus ABI** | `include/psprecomp/corpus_abi.hpp`, `runtime.*`, `guest_memory.*`, `tools/codegen_main.cpp`, `host/kernel/kernel.cpp`, `host/overlay_module.*`, `tests/test_main.cpp` |
+| **The corpus ABI** | `include/psprecomp/corpus_abi.hpp`, `runtime.*`, `guest_memory.*`, `src/codegen.cpp`, `host/kernel/kernel.cpp`, `host/overlay_module.*`, `tests/test_main.cpp` |
 | `<algorithm>` in `allegrex_context.hpp` | `include/psprecomp/allegrex_context.hpp` |
 | **Editions** (`ProfileVariant`), edition corpora as libraries, the corpus library loader | `host/profile.*`, `host/corpus_library.*`, `host/corpus_module.cpp.in`, `host/main.cpp`, `host/system.cpp`, `host/overlays.cpp`, `host/install/*`, `cmake/PortableKit.cmake`, `tests/profile_tests.cpp` |
 | MinGW build of the ad hoc discovery | `host/adhoc/discovery.cpp` |

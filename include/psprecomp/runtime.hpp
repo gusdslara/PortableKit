@@ -1,6 +1,7 @@
 #pragma once
 
 #include "psprecomp/allegrex_context.hpp"
+#include "psprecomp/corpus_abi.h"
 #include "psprecomp/corpus_abi.hpp"
 #include "psprecomp/guest_memory.hpp"
 #include "psprecomp/nid_registry.hpp"
@@ -106,6 +107,10 @@ public:
     // call a pure guest math helper with an isolated stack/context.
     [[nodiscard]] bool invoke_isolated_aot(std::uint32_t address,
                                            AllegrexContext &ctx);
+    // Calls generated code from host code. A corpus written in C cannot
+    // unwind a C++ exception through its own frames; this is where such an
+    // exception resumes (src/runtime.cpp, CCorpusBarrier).
+    void invoke_generated(RecompiledFunction function, AllegrexContext &ctx);
     // Profiles may register native replacements for selected guest functions.
     // Generated profile code can call this API without putting game-specific
     // addresses or implementations in the reusable runtime.
@@ -140,6 +145,13 @@ public:
     // per-PC chainability path at runtime.
     [[nodiscard]] bool invoke_chained_unit(AllegrexContext &ctx, std::uint32_t unit_index,
                                            GuestMemory::AotFastView *shared_aot_mem = nullptr);
+
+    // CorpusRuntime::invoke_chained_direct with run-time arguments, for code
+    // that cannot instantiate the template: a corpus written in C. The entry
+    // function is the one registered for the unit.
+    [[nodiscard]] bool invoke_chained_direct_entry(AllegrexContext &ctx, std::uint32_t unit_index,
+                                                   std::uint16_t entry_id, std::uint32_t target_pc,
+                                                   GuestMemory::AotFastView *shared_aot_mem);
 
     void register_generated_unit(std::uint32_t unit_index, std::uint32_t unit_address,
                                  std::uint32_t unit_span, RecompiledFunction function,
@@ -239,6 +251,11 @@ void report_counted_pcs();
 // The table every Runtime hands its generated code (CorpusRuntime::api_). A
 // program that loads a corpus at run time needs nothing else from the runtime.
 [[nodiscard]] const CorpusHostApi &corpus_host_api();
+
+// The table a corpus written in C calls instead (corpus_abi.h): the same
+// runtime, reached through C types, with the AllegrexContext members and the
+// maths C cannot do inline.
+[[nodiscard]] const PsprecompCServices &corpus_c_services();
 
 // Optional liveness callback for the host.  It is invoked from the production
 // dispatch loop roughly every `interval` outer dispatches so a presentation

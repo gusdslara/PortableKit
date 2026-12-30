@@ -28,7 +28,7 @@ The profile boundary is intentional. Optimizations that are valid because of a m
 
 ## Generated execution
 
-Guest functions are emitted ahead of time as C++ and registered at their guest addresses. Generated units may chain directly when the runtime can prove that the target has not been replaced by an import/HLE/host override. Visibility boundaries materialize cached architectural state before host code or scheduling can inspect or replace the guest context.
+Guest functions are emitted ahead of time as C++ (or, with `--lang c`, as C: [C_CORPUS.md](C_CORPUS.md)) and registered at their guest addresses. Generated units may chain directly when the runtime can prove that the target has not been replaced by an import/HLE/host override. Visibility boundaries materialize cached architectural state before host code or scheduling can inspect or replace the guest context.
 
 ## The interpreter
 

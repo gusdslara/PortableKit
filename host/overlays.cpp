@@ -41,6 +41,17 @@ struct OverlayCorpus {
     std::uint32_t code_size{};
     std::uint64_t hash{};
     decltype(&portablekit_register_overlay) install{};
+    // A corpus written in C (psp_recomp --lang c) registers through the C
+    // services table instead (host/overlay_module.c.in).
+    void (*install_c)(PsprecompCRuntime *, const PsprecompCServices *){};
+
+    void install_into(Runtime &runtime) const {
+        if (install_c != nullptr)
+            install_c(reinterpret_cast<PsprecompCRuntime *>(static_cast<psprecomp::CorpusRuntime *>(&runtime)),
+                      &psprecomp::corpus_c_services());
+        else
+            install(runtime);
+    }
 };
 
 std::vector<OverlayCorpus> &overlay_corpora() {
@@ -210,9 +221,19 @@ void load_overlay_library(const std::filesystem::path &path) {
         install = reinterpret_cast<decltype(&portablekit_register_overlay)>(
             library_symbol(handle, (prefix + "_register_overlay").c_str()));
     }
-    if (info_of == nullptr || install == nullptr) {
+    const auto install_c = reinterpret_cast<void (*)(PsprecompCRuntime *, const PsprecompCServices *)>(
+        library_symbol(handle, "portablekit_register_overlay_c"));
+    if (info_of == nullptr || (install == nullptr && install_c == nullptr)) {
         std::cerr << "[overlay] " << path.filename().string() << " is not an overlay library\n";
         return;
+    }
+    if (install == nullptr) {
+        const auto c_version = reinterpret_cast<std::uint32_t (*)()>(
+            library_symbol(handle, "portablekit_overlay_c_abi_version"));
+        if (c_version == nullptr || c_version() != PSPRECOMP_C_ABI_VERSION) {
+            std::cerr << "[overlay] " << path.filename().string() << " was built for a different C corpus ABI\n";
+            return;
+        }
     }
     const OverlayModuleInfo *info = info_of();
     if (info == nullptr || info->abi_version != kOverlayAbiVersion) {
@@ -220,7 +241,7 @@ void load_overlay_library(const std::filesystem::path &path) {
         return;
     }
     overlay_corpora().push_back(
-        OverlayCorpus{info->name, info->base, info->size, info->code_size, info->hash, install});
+        OverlayCorpus{info->name, info->base, info->size, info->code_size, info->hash, install, install_c});
 }
 
 void load_overlay_libraries() {
@@ -290,7 +311,7 @@ bool install_overlay_for(Runtime &runtime, std::uint32_t pc) {
         auto &installed = installed_overlays();
         if (installed[slot_start] == corpus.hash) return false;  // already installed: a real miss
         runtime.unregister_functions(slot_start, slot_start + corpus.size);
-        corpus.install(runtime);
+        corpus.install_into(runtime);
         installed[slot_start] = corpus.hash;
         installed_headers()[slot_start] = header_hash(runtime.memory(), slot_start);
         std::cout << "[overlay] installed " << corpus.name << " (" << corpus.size / 1024u << " KiB) at "
@@ -371,7 +392,7 @@ bool install_module_corpus(Runtime &runtime, std::uint32_t base, std::span<const
     for (const OverlayCorpus &corpus : overlay_corpora()) {
         if (corpus.base != base || corpus.code_size != code.size() || corpus.size != code.size() || corpus.hash != hash)
             continue;
-        corpus.install(runtime);
+        corpus.install_into(runtime);
         return true;
     }
     return false;

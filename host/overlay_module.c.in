@@ -1,0 +1,30 @@
+/* Entry point of one overlay library whose corpus is written in C
+ * (psp_recomp --lang c), configured from the overlay's meta.txt as
+ * overlay_module.cpp.in is. The host finds portablekit_register_overlay_c
+ * instead of portablekit_register_overlay and passes it the C services table
+ * (host/overlays.cpp). */
+#include "psprecomp/corpus_abi.h"
+
+/* portablekit::OverlayModuleInfo (overlay_module.hpp), field for field. */
+typedef struct PortableKitOverlayInfo {
+    uint32_t abi_version;
+    uint32_t base;
+    uint32_t size;
+    uint32_t code_size;
+    uint64_t hash;
+    const char *name;
+} PortableKitOverlayInfo;
+
+void register_@PORTABLEKIT_OVERLAY_PREFIX@_functions(PsprecompCRuntime *runtime, const PsprecompCServices *services);
+
+static const PortableKitOverlayInfo kInfo = {2u, @PORTABLEKIT_OVERLAY_BASE@u, @PORTABLEKIT_OVERLAY_SIZE@u,
+                                             @PORTABLEKIT_OVERLAY_CODE_SIZE@u, @PORTABLEKIT_OVERLAY_HASH@ull,
+                                             "@PORTABLEKIT_OVERLAY_NAME@"};
+
+const PortableKitOverlayInfo *portablekit_overlay_info(void) { return &kInfo; }
+
+uint32_t portablekit_overlay_c_abi_version(void) { return PSPRECOMP_C_ABI_VERSION; }
+
+void portablekit_register_overlay_c(PsprecompCRuntime *runtime, const PsprecompCServices *services) {
+    register_@PORTABLEKIT_OVERLAY_PREFIX@_functions(runtime, services);
+}

@@ -80,7 +80,7 @@ set(abi_inputs
     "${PORTABLEKIT_ROOT}/include/psprecomp/decoder.hpp"
     "${PORTABLEKIT_ROOT}/include/psprecomp/program_analysis.hpp"
     "${PORTABLEKIT_ROOT}/include/psprecomp/elf32.hpp"
-    "${PORTABLEKIT_ROOT}/tools/codegen_main.cpp"
+    "${PORTABLEKIT_ROOT}/src/codegen.cpp"
     "${PORTABLEKIT_ROOT}/src/decoder.cpp"
     "${PORTABLEKIT_ROOT}/src/program_analysis.cpp"
     "${PORTABLEKIT_ROOT}/src/elf32.cpp")
