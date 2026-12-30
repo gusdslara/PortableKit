@@ -24,6 +24,12 @@
 #include "psprecomp/runtime.hpp"
 #include "psprecomp/sha256.hpp"
 
+#if defined(PORTABLEKIT_EMBED_CORPUS)
+namespace psprecomp {
+const char *generated_corpus_source_sha256(); // the linked corpus (psp_recomp)
+}
+#endif
+
 // A game's build generates it; the framework's host check has none.
 #if __has_include("portablekit_version.hpp")
 #include "portablekit_version.hpp"
@@ -450,7 +456,20 @@ int main(int argc, char **argv) {
                 throw psprecomp::Error("PSPRECOMP_CORPUS_LIBRARY " + std::string(corpus_path) + ": " + error);
             }
         } else if (known_executable && variant == nullptr) {
+#if defined(PORTABLEKIT_EMBED_CORPUS)
+            // The owner's own build carries their game's code. Made from any
+            // other executable it must not run this one: the device then
+            // prepares it below, like a build without a corpus.
+            if (sha256 == psprecomp::generated_corpus_source_sha256()) {
+                psprecomp::register_generated_functions(runtime);
+                std::cout << "Corpus:     embedded, made from this executable\n";
+            } else {
+                std::cout << "Corpus:     embedded code is from another executable ("
+                          << psprecomp::generated_corpus_source_sha256() << "); not used\n";
+            }
+#else
             psprecomp::register_generated_functions(runtime);
+#endif
         } else if (variant != nullptr) {
             // An edition's corpus is a library of its own (generated-variants/<key>/).
             const std::filesystem::path library = portablekit::variant_corpus_path(*variant);

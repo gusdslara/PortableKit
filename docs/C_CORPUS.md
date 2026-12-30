@@ -17,6 +17,20 @@ The C corpus does exactly what the C++ one does. It is not a second code generat
 
 A C corpus exports `register_generated_functions(PsprecompCRuntime *, const PsprecompCServices *)` (or `register_<prefix>_functions` for an overlay), `generated_corpus_source_sha256()` and `generated_corpus_c_abi_version()`. `open_corpus_library` and the overlay loader accept either language; [`host/overlay_module.c.in`](../host/overlay_module.c.in) is the C entry point of an overlay library. `PSPRECOMP_CORPUS_LIBRARY=<path>` runs a port with a corpus library in place of the linked one.
 
+## What still runs in the interpreter
+
+With the main corpus and the modules prepared on the device, the interpreter (`src/interpreter.cpp`) runs only:
+
+- **A module's `module_start`**, once per load: the image it starts from is replaced as soon as it returns, so it is not worth compiling.
+- **With `--compact`, code the analysis did not reach**, such as the target of a computed jump it could not resolve, until control arrives at a dispatcher entry. Without it every instruction word is an entry.
+- **Anything whose preparation failed** (no space left, say). The reason goes to the log as `[c-corpus] ...`.
+
+`PSPRECOMP_NO_INTERPRETER=1` stops at the first such address instead; `[interpreter] instructions=... entries=...`, printed when a run ends, counts them.
+
+## A build with its owner's code in it
+
+`-DPORTABLEKIT_C_CORPUS=ON -DPORTABLEKIT_EMBED_CORPUS=ON` also links the corpora found in the profile (`generated/`, `overlays/`), compiled by the build's own compiler, so a slow device has nothing to prepare. The linked main corpus runs only the executable it was generated from (`generated_corpus_source_sha256()`), and each module library only the image whose hash it carries; anything else is prepared on the device as usual. `tests/embed_corpus_test.py` checks both. Such a build contains the game's code: it is for the owner of the disc and is never given away.
+
 ## Errors
 
 A compiler such as TinyCC writes no unwind tables, so a C++ exception thrown below a C corpus's frames cannot unwind through them. Every service catches it and jumps (`longjmp`) back to where the runtime entered generated code, `Runtime::invoke_generated`, which throws it again; the chaining depth is restored there. Everything skipped is generated code and depth guards, and the error ends the dispatch anyway.

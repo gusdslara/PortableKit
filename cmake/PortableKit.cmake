@@ -274,7 +274,9 @@ function(portablekit_add_game target)
     file(GLOB generated CONFIGURE_DEPENDS "${GAME_PROFILE_DIR}/generated/*.cpp")
     if(GAME_NO_CORPUS)
         set(generated)
-    elseif(PORTABLEKIT_C_CORPUS)
+    elseif(PORTABLEKIT_C_CORPUS AND PORTABLEKIT_EMBED_CORPUS AND NOT generated)
+        message(FATAL_ERROR "PORTABLEKIT_EMBED_CORPUS: ${GAME_PROFILE_DIR}/generated holds no recompiled code")
+    elseif(PORTABLEKIT_C_CORPUS AND NOT PORTABLEKIT_EMBED_CORPUS)
         # The player's device makes the code (host/c_corpus_prepare.hpp): never
         # link a corpus generated here, even if the checkout holds one.
         message(STATUS "${target}: no recompiled code linked; it is compiled on the player's device")
@@ -475,6 +477,9 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
         if(PORTABLEKIT_C_CORPUS_COMPACT)
             target_compile_definitions(${target} PRIVATE PORTABLEKIT_C_CORPUS_COMPACT=1)
         endif()
+        if(PORTABLEKIT_EMBED_CORPUS)
+            target_compile_definitions(${target} PRIVATE PORTABLEKIT_EMBED_CORPUS=1)
+        endif()
     endif()
     _portablekit_link_hle_extensions(${target})
     if(WIN32)
@@ -606,7 +611,7 @@ inline constexpr const char *kBuildLabel = \"${PORTABLEKIT_BUILD_LABEL}\";
     # the executable.
     set(PORTABLEKIT_OVERLAY_DIR "${CMAKE_BINARY_DIR}/bin/overlays")
     file(GLOB overlay_metadata CONFIGURE_DEPENDS "${GAME_PROFILE_DIR}/overlays/*/meta.txt")
-    if(PORTABLEKIT_C_CORPUS)
+    if(PORTABLEKIT_C_CORPUS AND NOT PORTABLEKIT_EMBED_CORPUS)
         set(overlay_metadata) # compiled on the device too
     endif()
     foreach(meta IN LISTS overlay_metadata)

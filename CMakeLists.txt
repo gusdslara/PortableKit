@@ -205,6 +205,10 @@ target_link_libraries(psp_recomp PRIVATE psprecomp_codegen psprecomp_core)
 # shared library libtcc, and the sealed cache and loader that use it.
 option(PORTABLEKIT_C_CORPUS "Build TinyCC and the C corpus cache (host/c_corpus_cache.hpp)" OFF)
 option(PORTABLEKIT_C_CORPUS_COMPACT "Translate only what the analysis reaches when preparing on the device" OFF)
+# A build of the disc's owner, for themselves: the corpora generated on their
+# computer are linked as in a desktop build, and the device only makes what is
+# missing. Never for a package that is given away (docs/C_CORPUS.md).
+option(PORTABLEKIT_EMBED_CORPUS "With PORTABLEKIT_C_CORPUS: also link the profile's generated corpora (personal builds only)" OFF)
 if(PORTABLEKIT_C_CORPUS)
     enable_language(C)
     include("${PORTABLEKIT_ROOT}/third_party/tinycc/tinycc.cmake")
@@ -290,6 +294,11 @@ if(PSPRECOMP_BUILD_TESTS)
                             "$<TARGET_FILE:psprecomp_c_corpus_tests>" "$<TARGET_FILE:psp_recomp>"
                             "${CMAKE_CXX_COMPILER}" "${CMAKE_C_COMPILER}"
                             $<$<BOOL:${PORTABLEKIT_C_CORPUS}>:--cache>)
+                if(PORTABLEKIT_C_CORPUS)
+                    add_test(NAME portablekit_embed_corpus
+                        COMMAND "${Python3_EXECUTABLE}" "${PORTABLEKIT_ROOT}/tests/embed_corpus_test.py"
+                                "$<TARGET_FILE:psp_recomp>" "${CMAKE_COMMAND}")
+                endif()
             endif()
         endif()
     endif()
